@@ -1395,3 +1395,70 @@ pre.log::-webkit-scrollbar-thumb,
     flex: 1 1 120px;
   }
 }
+
+/* ---------- 添加任意目录 ---------- */
+.adddirbtn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  margin: 0 4px 10px;
+  height: 30px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+.adddirbtn:hover {
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  background: var(--accent-bg);
+}
+.adddirbtn span {
+  font-size: 13px;
+  line-height: 1;
+}
+
+.modalcard.adddir {
+  width: 520px;
+}
+.adddesc {
+  margin: 0 0 14px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.fld {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 12px;
+}
+.flabel {
+  color: var(--muted);
+  font-size: 12px;
+}
+.fld input[type="text"],
+.fld input:not([type]) {
+  width: 100%;
+  flex: none;
+  font-family: var(--sans);
+  font-size: 12.5px;
+}
+.addpath {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.addpath input[type="text"],
+.addpath input:not([type]) {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+}
+.addpath .btn {
+  flex: none;
+  height: 34px;
+}

@@ -92,6 +92,8 @@ export interface DetectedAgent {
   ignored: string[];
   /** 内核按 agents.toml 的声明自动推荐的最优迁移方式 */
   strategy: RelocatePlan;
+  /** 界面「添加目录」登记的自定义目录（custom.toml） */
+  custom?: boolean;
   total: Measure;
 }
 

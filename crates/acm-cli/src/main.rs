@@ -12,6 +12,8 @@ acm —— AgentCache 命令行
 
 用法:
   acm detect [选项]          检测本机装了哪些 Agent  acm list                   列出注册表里的 Agent（不检测）
+  acm add <目录> [--name <名>]  把任意文件夹登记为「自定义目录」（任意 Agent 都能用目录联接迁移）
+  acm remove <id>            从自定义目录列表里移除（只改 custom.toml，不动数据与已建的联接）
   acm plan <id> [--dest <根>]  为某个 Agent 生成迁移计划（**不动任何文件**）
   acm migrate <id> [选项]    执行迁移（复制 → 校验 → 快照 → 联接，失败自动回滚）
                             --with-env：迁移成功后顺带设置官方重定位环境变量
@@ -87,6 +89,8 @@ fn main() -> ExitCode {
     let r = match cmd {
         "detect" => cmd_detect(&args[1..]),
         "list" => cmd_list(&args[1..]),
+        "add" => cmd_add(&args[1..]),
+        "remove" => cmd_remove(&args[1..]),
         "plan" => cmd_plan(&args[1..]),
         "migrate" => cmd_migrate(&args[1..]),
         "rollback" => cmd_rollback(&args[1..]),
@@ -134,6 +138,45 @@ fn cmd_list(args: &[String]) -> Result<(), String> {
             d.class,
             d.paths.join(", ")
         );
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- 自定义目录（任意 Agent）
+
+fn cmd_add(args: &[String]) -> Result<(), String> {
+    let usage = "用法：acm add <目录> [--name <显示名>] [--json]";
+    let dir = positional(args, usage)?;
+    let name = flag_str(args, "--name");
+    let json = args.iter().any(|a| a == "--json");
+    let def = agents::add_custom_dir(std::path::Path::new(&dir), name.as_deref())?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&def).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!("已添加自定义目录：{}（id = {}）", def.name, def.id);
+        println!("  路径：{}", def.paths.join(", "));
+        if let Some(p) = agents::custom_registry_path() {
+            println!("  注册表：{}", p.display());
+        }
+        println!("  默认走目录联接迁移；下一步：acm plan {} --dest <目标根>", def.id);
+    }
+    Ok(())
+}
+
+fn cmd_remove(args: &[String]) -> Result<(), String> {
+    let usage = "用法：acm remove <id> [--json]";
+    let id = positional(args, usage)?;
+    let json = args.iter().any(|a| a == "--json");
+    let removed = agents::remove_custom_dir(&id)?;
+    if json {
+        println!("{}", serde_json::json!({ "id": id, "removed": removed }));
+    } else if removed {
+        println!("已移除自定义目录：{id}（只改 custom.toml；数据与已建立的联接不受影响）");
+    } else {
+        println!("自定义目录列表里没有 id = {id}");
     }
     Ok(())
 }

@@ -433,6 +433,39 @@ async fn open_path(app: tauri::AppHandle, path: String) -> Result<(), String> {
         .map_err(|e| format!("打不开：{e}"))
 }
 
+// ---------------------------------------------------------------- 自定义目录（任意 Agent）
+
+/// 把一个任意文件夹登记为自定义目录（见 `acm_core::agents::add_custom_dir`）。
+#[tauri::command]
+async fn add_custom_dir(path: String, name: Option<String>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let def = agents::add_custom_dir(Path::new(&path), name.as_deref())?;
+        serde_json::to_value(def).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("添加目录异常：{e}"))?
+}
+
+/// 从列表里移除自定义目录（只改 `custom.toml`，不动数据与已建的联接）。
+#[tauri::command]
+async fn remove_custom_dir(agent_id: String) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || agents::remove_custom_dir(&agent_id))
+        .await
+        .map_err(|e| format!("移除目录异常：{e}"))?
+}
+
+/// 打开系统「选择文件夹」对话框，返回选中的路径（取消返回 null）。
+#[tauri::command]
+async fn pick_folder(title: Option<String>) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(acm_core::pick::pick_folder(
+            &title.unwrap_or_else(|| "选择要迁移的文件夹".to_string()),
+        ))
+    })
+    .await
+    .map_err(|e| format!("打开文件夹对话框异常：{e}"))?
+}
+
 /// 内核版本（界面右下角显示，排障时对得上）。
 #[tauri::command]
 fn version() -> Value {
@@ -519,6 +552,9 @@ pub fn run() {
             apply_launch_args,
             restore_launch_args,
             delete_snapshot,
+            add_custom_dir,
+            remove_custom_dir,
+            pick_folder,
             open_path,
             version,
         ])

@@ -89,6 +89,15 @@ install   = { uninstall = ["Codex"], exe = ["%LOCALAPPDATA%/Programs/codex/codex
 
 内置一份 [`agents.toml`](agents.toml)，用户目录下的同名文件可以**覆盖或追加**。
 
+### 任意 Agent / 任意目录（不用改配置）
+
+内置列表之外、或者装在自定义位置的 Agent，直接在界面左侧点 **「添加任意目录」**，选它的数据目录即可 ——
+之后和内置 Agent 走完全同一条链路：自动检测 → 目录联接迁移 → 穿过联接校验 → 快照回滚 → 迁移历史。
+登记结果存在 `%APPDATA%\AgentCache\custom.toml`（与手写的 `agents.toml` 分开，界面增删不会覆盖手写配置里的注释）。
+会拒绝盘符根、系统目录、家目录 / `AppData` 根、UNC 网络路径，以及已存在的联接。
+
+命令行同样可用：`acm add <目录> [--name <显示名>]` 登记、`acm remove <id>` 移除、`acm plan <id>` 先看计划。
+
 ### 迁移策略
 
 | 策略 | 状态 | 说明 |

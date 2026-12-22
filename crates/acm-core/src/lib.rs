@@ -27,6 +27,7 @@ pub mod locks;
 pub mod migrate;
 pub mod model;
 pub mod paths;
+pub mod pick;
 pub mod procs;
 pub mod purge;
 pub mod shortcuts;

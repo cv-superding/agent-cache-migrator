@@ -265,6 +265,24 @@ export function restoreLaunchArgs(agentId: string): Promise<{ restored: number; 
   return invoke("restore_launch_args", { agentId });
 }
 
+/** 把任意文件夹登记为「自定义目录」（任意 Agent / 工具的数据目录，用目录联接迁移）。 */
+export function addCustomDir(path: string, name?: string): Promise<AgentDef> {
+  if (DEMO) return Promise.reject(new Error("演示模式不能真的添加目录"));
+  return invoke<AgentDef>("add_custom_dir", { path, name: name?.trim() || null });
+}
+
+/** 从列表里移除自定义目录（只改 custom.toml，不动数据与已建立的联接）。 */
+export function removeCustomDir(agentId: string): Promise<boolean> {
+  if (DEMO) return Promise.resolve(true);
+  return invoke<boolean>("remove_custom_dir", { agentId });
+}
+
+/** 打开系统「选择文件夹」对话框；取消返回 null。 */
+export function pickFolder(title?: string): Promise<string | null> {
+  if (DEMO) return Promise.resolve("C:\\Users\\demo\\.myagent");
+  return invoke<string | null>("pick_folder", { title: title ?? null });
+}
+
 export function openPath(path: string): Promise<void> {
   if (DEMO) {
     console.info("[demo] 打开路径：", path);
@@ -314,6 +332,9 @@ export const api = {
   history,
   clearHistory,
   deleteSnapshot,
+  addCustomDir,
+  removeCustomDir,
+  pickFolder,
   openPath,
   version,
   onProgress,

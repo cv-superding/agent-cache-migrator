@@ -13,7 +13,7 @@ import type {
   Snapshot,
 } from "./types";
 import { agentState, human } from "./types";
-import { Confirm, Sidebar, Toast, type ToastItem } from "./components";
+import { AddDirDialog, Confirm, Sidebar, Toast, type ToastItem } from "./components";
 import { AgentIcon } from "./icons";
 import { classHintL, stateLabelL, t, useLang } from "./i18n";
 
@@ -97,6 +97,8 @@ export default function App() {
     onOk: () => void;
     extra?: { text: string; onOk: () => void };
   } | null>(null);
+  /** 「添加任意目录」弹窗是否打开。 */
+  const [adding, setAdding] = useState(false);
   const [ver, setVer] = useState<{ app: string; core: string } | null>(null);
 
   const toastSeq = useRef(0);
@@ -309,6 +311,43 @@ export default function App() {
       setClosing(false);
       // 重扫一次：把「已经退出的」从运行状态里摘掉
       await refreshAgents(false);
+    }
+  }
+
+  /** 切换选中的 Agent（换人时把只属于上一个 Agent 的临时状态清掉）。 */
+  function selectAgent(id: string) {
+    setSel(id);
+    setTab("overview");
+    setReport(null);
+    setLog([]);
+    setProgress(null);
+    // 精确统计只对上一个 Agent 有意义，切走就作废
+    setExact(null);
+    setMeasuring(false);
+  }
+
+  /** 添加任意文件夹为自定义目录（不在内置列表里的 Agent 也能用目录联接迁移）。 */
+  async function doAddDir(path: string, name?: string) {
+    const def = await api.addCustomDir(path, name); // 出错直接抛给弹窗显示
+    setAdding(false);
+    await refreshAgents(false);
+    selectAgent(def.id);
+    toast(t("toastDirAdded"), def.name);
+    void refreshAgents(true); // 后台补体积（大目录不阻塞刚添加完的反馈）
+  }
+
+  /** 移除自定义目录 —— 只改 custom.toml，数据与已建立的联接不动。 */
+  async function doRemoveCustom(id: string) {
+    try {
+      const removed = await api.removeCustomDir(id);
+      toast(removed ? t("toastCustomRemoved") : t("toastCustomRemoveFailed"), nameOf(id), !removed);
+      if (removed && sel === id) {
+        setSel(null);
+        setTab("overview");
+      }
+      await refreshAgents(false);
+    } catch (e) {
+      toast(t("toastCustomRemoveFailed"), String(e), true);
     }
   }
 
@@ -527,20 +566,12 @@ export default function App() {
         agents={agents}
         selected={sel}
         scanning={scanning}
-        onPick={(id) => {
-          setSel(id);
-          setTab("overview");
-          setReport(null);
-          setLog([]);
-          setProgress(null);
-          // 精确统计只对上一个 Agent 有意义，切走就作废
-          setExact(null);
-          setMeasuring(false);
-        }}
+        onPick={selectAgent}
         onRescan={() => {
           void refreshAgents(true);
           void refreshSnapshots();
         }}
+        onAddDir={() => setAdding(true)}
         version={ver?.app}
       />
 
@@ -561,10 +592,15 @@ export default function App() {
                     {cur.category === "cache" && (
                       <span className="pill gray">{t("cacheTag")}</span>
                     )}
+                    {cur.custom && <span className="pill gray">{t("customTag")}</span>}
                   </h1>
                   <p>
-                    {agentState(cur) === "orphan" ? t("orphanSub") : classHintL(cur.class)} ·{" "}
-                    {cur.kind} ·{" "}
+                    {agentState(cur) === "orphan"
+                      ? t("orphanSub")
+                      : cur.custom
+                        ? t("customHint")
+                        : classHintL(cur.class)}{" "}
+                    · {cur.kind} ·{" "}
                     {t("dirsDetected", { n: cur.paths.filter((p) => p.kind !== "missing").length })}
                   </p>
                 </div>
@@ -679,6 +715,26 @@ export default function App() {
                       onRestoreArg={(id) => void doRestoreArg(id)}
                       purging={purging}
                       onPurge={(id) => void askPurge(id)}
+                      onRemoveCustom={(id) => {
+                        const a = agents.find((x) => x.id === id);
+                        setConfirm({
+                          title: t("removeCustomTitle"),
+                          okText: t("removeCustomOk"),
+                          danger: true,
+                          body: (
+                            <>
+                              会把 <span className="mono">{a?.name ?? id}</span>{" "}
+                              从自定义目录列表里移除（删掉{" "}
+                              <span className="mono">custom.toml</span> 里的这一条）。
+                              <div className="note warn" style={{ marginTop: 8 }}>
+                                不会删除任何数据，也不会改动已经建立的目录联接 ——
+                                想还原数据请先「回滚」；想继续管理它，重新添加同一个文件夹即可。
+                              </div>
+                            </>
+                          ),
+                          onOk: () => void doRemoveCustom(id),
+                        });
+                      }}
                     />
 
                     {curState === "free" && (
@@ -824,6 +880,8 @@ export default function App() {
         </div>
       </div>
 
+      {adding && <AddDirDialog onCancel={() => setAdding(false)} onSubmit={doAddDir} />}
+
       {confirm && (
         <Confirm
           title={confirm.title}
@@ -885,6 +943,7 @@ function OverviewPanel({
   onRestoreArg,
   purging,
   onPurge,
+  onRemoveCustom,
 }: {
   a: DetectedAgent;
   exact: { total: Measure; paths: { resolved: string; bytes: number; files: number }[] } | null;
@@ -898,6 +957,7 @@ function OverviewPanel({
   onRestoreArg: (id: string) => void;
   purging: boolean;
   onPurge: (id: string) => void;
+  onRemoveCustom: (id: string) => void;
 }) {
   const st = agentState(a);
   const shown = a.paths.filter((p) => p.kind !== "missing");
@@ -1106,6 +1166,17 @@ function OverviewPanel({
               </button>
             </div>
           )}
+          {a.custom && (
+            <div className="purgebar">
+              <span className="hint">{t("removeCustomHint")}</span>
+              <button
+                className="btn sm dangerghost"
+                onClick={() => onRemoveCustom(a.id)}
+              >
+                {t("removeCustomBtn")}
+              </button>
+            </div>
+          )}
         </div>
       </details>
     </section>
@@ -1270,7 +1341,10 @@ function MigratePanel({
                     ))}
                   </ul>
                   <div style={{ marginTop: 6, opacity: 0.85 }}>
-                    窗口关掉不算退出 —— 托盘图标右键退出，或点右上角「结束进程」。
+                    窗口关掉不算退出 —— 托盘图标右键退出
+                    {a.running.length > 0
+                      ? "，或点右上角「结束进程」。"
+                      : "，或在任务管理器里结束占用它的程序。"}
                   </div>
                 </div>
               ) : (

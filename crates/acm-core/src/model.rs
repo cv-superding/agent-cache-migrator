@@ -147,6 +147,11 @@ pub struct DetectedAgent {
     /// **最优迁移方式**（内核按 `agents.toml` 的能力声明自动推荐）。
     pub strategy: RelocatePlan,
 
+    /// 是不是用户通过界面「添加目录」登记的自定义目录（`custom.toml` 里的条目）。
+    /// 界面据此打「自定义」标签、提供「移除自定义目录」入口。
+    #[serde(default)]
+    pub custom: bool,
+
     /// 综合判定：装了没（数据目录 / 更新器还在）
     pub detected: bool,
     /// 应用**本身**还装没装：`Some(false)` = 已经卸载、只剩缓存；
@@ -278,6 +283,7 @@ mod state_tests {
                 alternatives: Vec::new(),
             },
             detected,
+            custom: false,
             installed: Some(true),
             how: Vec::new(),
             paths: hits,

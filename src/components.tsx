@@ -8,6 +8,7 @@ import type { DetectedAgent } from "./types";
 import { agentState, human } from "./types";
 import { t, useLang, LangSwitch, stateLabelL } from "./i18n";
 import { AgentIcon, AppMark } from "./icons";
+import { api } from "./api";
 
 // ---------------------------------------------------------------- 侧栏
 
@@ -17,6 +18,7 @@ export function Sidebar({
   scanning,
   onPick,
   onRescan,
+  onAddDir,
   version,
 }: {
   agents: DetectedAgent[];
@@ -24,6 +26,7 @@ export function Sidebar({
   scanning: boolean;
   onPick: (id: string) => void;
   onRescan: () => void;
+  onAddDir: () => void;
   version?: string;
 }) {
   useLang(); // 语言切换时重渲染
@@ -94,6 +97,11 @@ export function Sidebar({
           onChange={(e) => setQuery(e.target.value)}
         />
       </div>
+
+      <button className="adddirbtn" onClick={onAddDir} title={t("addDirHint")}>
+        <span aria-hidden>＋</span>
+        {t("addDirBtn")}
+      </button>
 
       <div className="nav" ref={navRef}>
         <div className="navlabel">
@@ -210,6 +218,113 @@ export function Confirm({
           )}
           <button className={`btn pri${danger ? " dangerSolid" : ""}`} onClick={onOk}>
             {okText}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- 添加任意目录
+
+export function AddDirDialog({
+  onCancel,
+  onSubmit,
+}: {
+  onCancel: () => void;
+  /** 成功时 resolve；失败时 throw（错误信息直接显示在弹窗里） */
+  onSubmit: (path: string, name?: string) => Promise<void>;
+}) {
+  useLang();
+  const [path, setPath] = useState("");
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  async function browse() {
+    try {
+      const p = await api.pickFolder(t("addDirPickTitle"));
+      if (p) {
+        setPath(p);
+        setErr(null);
+      }
+    } catch (e) {
+      setErr(String(e));
+    }
+  }
+
+  async function submit() {
+    if (busy) return;
+    if (!path.trim()) {
+      setErr(t("addDirEmpty"));
+      return;
+    }
+    setBusy(true);
+    setErr(null);
+    try {
+      await onSubmit(path.trim(), name.trim() || undefined);
+    } catch (e) {
+      setErr(typeof e === "string" ? e : e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="modal" onClick={onCancel}>
+      <div className="modalcard adddir" onClick={(e) => e.stopPropagation()}>
+        <div className="modalhead">
+          <span className="modaldot" />
+          {t("addDirTitle")}
+        </div>
+        <div className="modalbody">
+          <p className="adddesc">{t("addDirDesc")}</p>
+          <div className="fld">
+            <span className="flabel">{t("addDirPathLabel")}</span>
+            <div className="addpath">
+              <input
+                type="text"
+                autoFocus
+                spellCheck={false}
+                value={path}
+                placeholder={t("addDirPathPh")}
+                onChange={(e) => {
+                  setPath(e.target.value);
+                  setErr(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void submit();
+                }}
+              />
+              <button className="btn sm" onClick={() => void browse()}>
+                {t("addDirBrowse")}
+              </button>
+            </div>
+          </div>
+          <div className="fld">
+            <span className="flabel">{t("addDirNameLabel")}</span>
+            <input
+              type="text"
+              value={name}
+              placeholder={t("addDirNamePh")}
+              onChange={(e) => setName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void submit();
+              }}
+            />
+          </div>
+          {err && (
+            <div className="note danger" style={{ marginTop: 10 }}>
+              {err}
+            </div>
+          )}
+        </div>
+        <div className="modalfoot">
+          <button className="btn" onClick={onCancel} disabled={busy}>
+            {t("cancel")}
+          </button>
+          <button className="btn pri" onClick={() => void submit()} disabled={busy}>
+            {busy ? t("addDirAdding") : t("addDirSubmit")}
           </button>
         </div>
       </div>

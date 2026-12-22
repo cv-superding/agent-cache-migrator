@@ -84,30 +84,386 @@ fn validate(a: &AgentDef) -> Result<(), String> {
     Ok(())
 }
 
-/// 加载注册表：内置 + 用户覆盖。
+/// 加载注册表：内置 + 用户覆盖 + 界面添加的自定义目录。
 ///
 /// 合并规则：按 `id` 覆盖（用户的赢），内置里没有的追加在后面。
 /// **不改变内置条目的相对顺序**，这样界面顺序稳定。
+///
+/// `custom.toml` 只在正常加载（`user = None`）时参与：它是界面「添加目录」
+/// 全权管理的文件，测试传入显式注册表时不掺进来。
 pub fn load(user: Option<&Path>) -> Result<Vec<AgentDef>, String> {
+    let custom = if user.is_none() {
+        custom_registry_path().filter(|p| p.is_file())
+    } else {
+        None
+    };
+    load_from(user, custom.as_deref())
+}
+
+fn load_from(user: Option<&Path>, custom_path: Option<&Path>) -> Result<Vec<AgentDef>, String> {
     let mut out = parse(BUILTIN_TOML)?;
 
     let path = match user {
         Some(p) => Some(p.to_path_buf()),
         None => user_registry_path().filter(|p| p.is_file()),
     };
-    let Some(p) = path.filter(|p| p.is_file()) else {
-        return Ok(out);
-    };
+    if let Some(p) = path.filter(|p| p.is_file()) {
+        let text = std::fs::read_to_string(&p)
+            .map_err(|e| format!("读不了 {}：{e}", p.to_string_lossy()))?;
+        for custom in parse(&text)? {
+            match out.iter_mut().find(|a| a.id == custom.id) {
+                Some(slot) => *slot = custom,
+                None => out.push(custom),
+            }
+        }
+    }
 
-    let text =
-        std::fs::read_to_string(&p).map_err(|e| format!("读不了 {}：{e}", p.to_string_lossy()))?;
-    for custom in parse(&text)? {
-        match out.iter_mut().find(|a| a.id == custom.id) {
-            Some(slot) => *slot = custom,
-            None => out.push(custom),
+    // 界面「添加目录」登记的自定义目录（`custom.toml`）—— 读不出来不阻断主流程：
+    // 它只是附加项，损坏的 custom.toml 不该让整个应用打不开。
+    if let Some(p) = custom_path.filter(|p| p.is_file()) {
+        if let Ok(file) = read_custom_file(p) {
+            for e in &file.agents {
+                if let Some(slot) = out.iter_mut().find(|a| a.id == e.id) {
+                    *slot = entry_to_def(e);
+                } else {
+                    out.push(entry_to_def(e));
+                }
+            }
         }
     }
     Ok(out)
+}
+
+// ============================================================ 自定义目录（任意 Agent）
+
+/// 界面「添加目录」登记的自定义目录文件：`%APPDATA%/AgentCache/custom.toml`。
+///
+/// 刻意和手写的 `agents.toml` 分开：界面增删只改这一份，**不会覆盖用户手写配置
+/// 里的注释和高级字段**；`agents.toml` 里手写的条目照常生效、照常被检测。
+pub fn custom_registry_path() -> Option<PathBuf> {
+    Some(paths::roaming_dir()?.join("AgentCache").join("custom.toml"))
+}
+
+/// 自定义目录的默认说明（会显示在详情页「高级信息 → 备注」里）。
+pub const CUSTOM_NOTE: &str =
+    "自定义目录：任意 Agent / 工具的数据目录，用目录联接迁移（对应用透明、免管理员）";
+
+/// `custom.toml` 里的一条。字段名与 `agents.toml` 的蛇形写法一致，`parse()` 同样能读。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct CustomEntry {
+    id: String,
+    name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    note: String,
+    paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct CustomFile {
+    #[serde(default = "d_schema_version")]
+    schema_version: u32,
+    #[serde(default, rename = "agent")]
+    agents: Vec<CustomEntry>,
+}
+
+impl Default for CustomFile {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            agents: Vec::new(),
+        }
+    }
+}
+
+fn d_schema_version() -> u32 {
+    1
+}
+
+fn entry_to_def(e: &CustomEntry) -> AgentDef {
+    AgentDef {
+        id: e.id.clone(),
+        name: e.name.clone(),
+        vendor: None,
+        kind: "generic".into(),
+        category: "agent".into(),
+        class: "normal".into(),
+        paths: e.paths.clone(),
+        updater: Vec::new(),
+        env_relocate: None,
+        launch_args: Vec::new(),
+        shortcut_exes: Vec::new(),
+        processes: Vec::new(),
+        ignore_processes: Vec::new(),
+        skip: Vec::new(),
+        runtime_links: Vec::new(),
+        note: Some(if e.note.is_empty() {
+            CUSTOM_NOTE.to_string()
+        } else {
+            e.note.clone()
+        }),
+        install: None,
+    }
+}
+
+fn read_custom_file(path: &Path) -> Result<CustomFile, String> {
+    let text =
+        std::fs::read_to_string(path).map_err(|e| format!("读不了 {}：{e}", path.display()))?;
+    toml::from_str::<CustomFile>(&text)
+        .map_err(|e| format!("自定义目录配置 {} 解析失败：{e}", path.display()))
+}
+
+/// 列出界面登记的自定义目录 id（检测结果据此打 `custom` 标记）。
+pub fn custom_ids() -> Vec<String> {
+    custom_registry_path()
+        .filter(|p| p.is_file())
+        .and_then(|p| read_custom_file(&p).ok())
+        .map(|f| f.agents.into_iter().map(|e| e.id).collect())
+        .unwrap_or_default()
+}
+
+fn write_custom_file(path: &Path, file: &CustomFile) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败：{e}"))?;
+    }
+    let text =
+        toml::to_string_pretty(file).map_err(|e| format!("写自定义目录配置失败：{e}"))?;
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, text).map_err(|e| format!("写自定义目录配置失败：{e}"))?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("保存自定义目录配置失败：{e}")
+    })
+}
+
+/// 把用户输入的路径整理成绝对路径：去首尾空白/引号、展开 `~` 等模板、去末尾分隔符。
+fn clean_custom_path(input: &Path) -> Result<PathBuf, String> {
+    let raw = input
+        .to_string_lossy()
+        .trim()
+        .trim_matches('"')
+        .trim()
+        .to_string();
+    if raw.is_empty() {
+        return Err("请填写文件夹路径".into());
+    }
+    let expanded = paths::expand(&raw).ok_or_else(|| format!("路径认不出来：{raw}"))?;
+    let s = expanded.to_string_lossy().to_string();
+    let trimmed = if s.len() > 3 {
+        s.trim_end_matches(['\\', '/']).to_string()
+    } else {
+        s
+    };
+    Ok(PathBuf::from(trimmed))
+}
+
+/// 哪些位置绝不能拿来当「自定义目录」迁移。
+fn custom_target_error(p: &Path) -> Option<String> {
+    if p.file_name().is_none() {
+        return Some("不能添加盘符根目录 / 系统根目录 —— 请选一个具体的数据文件夹".into());
+    }
+    let raw = p.to_string_lossy().replace('/', "\\");
+    #[cfg(windows)]
+    if raw.starts_with("\\\\") {
+        return Some("不支持网络路径（UNC）—— 目录联接只能落在本机磁盘上".into());
+    }
+
+    let key = crate::migrate::norm_for_compare(p);
+
+    // 系统关键目录（整棵子树都不许动）
+    #[cfg(windows)]
+    {
+        let denied: &[&str] = &[
+            "\\windows\\",
+            "\\program files\\",
+            "\\program files (x86)\\",
+            "\\programdata\\microsoft",
+            "\\system volume information",
+            "\\$recycle.bin",
+        ];
+        let with_tail = format!("{key}\\");
+        if denied.iter().any(|d| with_tail.contains(d)) {
+            return Some(format!(
+                "{} 位于系统关键目录下，不允许迁移 —— 请选应用自己的数据目录",
+                p.display()
+            ));
+        }
+    }
+
+    // 用户目录 / AppData 根 / 系统根：选它们本身（或它们的上层）会把配置整体搬走
+    let mut protected: Vec<PathBuf> = Vec::new();
+    if let Some(h) = paths::home_dir() {
+        protected.push(h);
+    }
+    if let Some(r) = paths::roaming_dir() {
+        protected.push(r);
+    }
+    if let Some(l) = paths::local_dir() {
+        protected.push(l);
+    }
+    for var in ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"] {
+        if let Some(v) = std::env::var(var).ok().filter(|s| !s.trim().is_empty()) {
+            protected.push(PathBuf::from(v));
+        }
+    }
+    for prot in &protected {
+        let k = crate::migrate::norm_for_compare(prot);
+        if key == k || k.starts_with(&format!("{key}\\")) {
+            return Some(format!(
+                "不能添加 {} —— 它是用户/系统配置目录（或它们的上级），迁移会把配置整体搬走",
+                p.display()
+            ));
+        }
+    }
+    None
+}
+
+/// 文件夹名 → id（只留小写字母/数字/连字符，加 `custom-` 前缀与内置条目区分）。
+fn slug_from_name(name: &str) -> String {
+    let mut s = String::new();
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            s.push(ch.to_ascii_lowercase());
+        } else if !s.is_empty() && !s.ends_with('-') {
+            s.push('-');
+        }
+        if s.len() >= 20 {
+            break;
+        }
+    }
+    let s = s.trim_matches('-');
+    if s.is_empty() {
+        "custom".into()
+    } else {
+        format!("custom-{s}")
+    }
+}
+
+fn next_custom_id(base: &str, taken: &[String]) -> String {
+    if !taken.iter().any(|t| t == base) {
+        return base.to_string();
+    }
+    for i in 2..1000 {
+        let cand = format!("{base}-{i}");
+        if !taken.iter().any(|t| t == &cand) {
+            return cand;
+        }
+    }
+    format!("{base}-{}", std::process::id())
+}
+
+/// 把一个任意文件夹登记为「自定义目录」（任意 Agent / 工具的缓存目录）。
+///
+/// 校验：必须存在、是真实文件夹（不是联接/符号链接）、不是系统 / 用户配置根目录、
+/// 不与已有条目重复或嵌套。成功后写入 `custom.toml`，下次 `load()` 起就会像
+/// 内置 Agent 一样被检测、迁移（目录联接）、回滚、记历史。
+pub fn add_custom_dir(input: &Path, name: Option<&str>) -> Result<AgentDef, String> {
+    let path = custom_registry_path().ok_or("定位不到用户配置目录（%APPDATA% 缺失）")?;
+    add_custom_dir_to(input, name, &path)
+}
+
+/// [`add_custom_dir`] 的实现，注册表文件路径可注入（测试用临时文件，不碰真实配置）。
+fn add_custom_dir_to(input: &Path, name: Option<&str>, registry: &Path) -> Result<AgentDef, String> {
+    let clean = clean_custom_path(input)?;
+    let meta = std::fs::symlink_metadata(&clean)
+        .map_err(|_| format!("找不到这个文件夹：{}", clean.display()))?;
+    if !meta.is_dir() {
+        return Err(format!("{} 不是文件夹", clean.display()));
+    }
+    if fsutil::is_link(&clean) {
+        return Err(
+            "这个路径已经是目录联接 / 符号链接 —— 它可能已经迁移过了，不需要再添加".into(),
+        );
+    }
+    if let Some(msg) = custom_target_error(&clean) {
+        return Err(msg);
+    }
+
+    let existing = load(None)?;
+    let key = crate::migrate::norm_for_compare(&clean);
+    for def in &existing {
+        for tpl in &def.paths {
+            let Some(p) = paths::expand(tpl) else { continue };
+            let kp = crate::migrate::norm_for_compare(&p);
+            if kp == key {
+                return Err(format!("这个目录已经由「{}」管理，不需要再添加", def.name));
+            }
+            if kp.starts_with(&format!("{key}\\")) {
+                return Err(format!(
+                    "这个目录里包含「{}」的数据目录 —— 请选一个更具体的文件夹，别把它一起搬走",
+                    def.name
+                ));
+            }
+            if key.starts_with(&format!("{kp}\\")) {
+                return Err(format!(
+                    "这个目录在「{}」的数据目录里面 —— 直接管理「{}」就行，或选一个独立目录",
+                    def.name, def.name
+                ));
+            }
+        }
+    }
+
+    let mut file = if registry.is_file() {
+        read_custom_file(registry)?
+    } else {
+        CustomFile::default()
+    };
+    for e in &file.agents {
+        for t in &e.paths {
+            if crate::migrate::norm_for_compare(Path::new(t)) == key {
+                return Err(format!("「{}」已经添加过这个目录了", e.name));
+            }
+        }
+    }
+
+    let mut taken: Vec<String> = existing.iter().map(|d| d.id.clone()).collect();
+    taken.extend(file.agents.iter().map(|e| e.id.clone()));
+    let folder = clean
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let id = next_custom_id(&slug_from_name(&folder), &taken);
+    let display = name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| folder.clone());
+    let entry = CustomEntry {
+        id,
+        name: display,
+        note: CUSTOM_NOTE.to_string(),
+        paths: vec![clean.to_string_lossy().to_string()],
+    };
+    file.agents.push(entry.clone());
+    write_custom_file(registry, &file)?;
+    Ok(entry_to_def(&entry))
+}
+
+/// 把自定义目录从列表里移除。
+///
+/// **只改 `custom.toml`**：不删、不动任何数据与已建立的目录联接（想还原数据用「回滚」）。
+/// 返回是否真的移除了条目。
+pub fn remove_custom_dir(id: &str) -> Result<bool, String> {
+    let Some(path) = custom_registry_path() else {
+        return Ok(false);
+    };
+    remove_custom_dir_from(id, &path)
+}
+
+fn remove_custom_dir_from(id: &str, path: &Path) -> Result<bool, String> {
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let mut file = read_custom_file(path)?;
+    let before = file.agents.len();
+    file.agents.retain(|e| e.id != id);
+    if file.agents.len() == before {
+        return Ok(false);
+    }
+    if file.agents.is_empty() {
+        let _ = std::fs::remove_file(path);
+    } else {
+        write_custom_file(path, &file)?;
+    }
+    Ok(true)
 }
 
 /// 检测一个 Agent（自己取一次进程快照）。
@@ -241,6 +597,7 @@ pub fn detect_with_install(
         env_relocate: def.env_relocate.clone(),
         // 每个 Agent 自带「最优迁移方式」—— 界面据此把最合适的按钮放前面
         strategy: crate::strategy::recommend(def),
+        custom: false,
         detected,
         installed: is_installed,
         how,
@@ -356,8 +713,13 @@ pub fn detect_all(defs: &[AgentDef], opts: &DetectOpts) -> Vec<DetectedAgent> {
     let procs = procs::snapshot();
     // 卸载清单也只扫一次（三个注册表位置 /s 枚举）
     let installed = install::Snapshot::take();
+    let custom = custom_ids();
     defs.iter()
-        .map(|d| detect_with_install(d, opts, &procs, &installed))
+        .map(|d| {
+            let mut a = detect_with_install(d, opts, &procs, &installed);
+            a.custom = custom.iter().any(|c| c == &d.id);
+            a
+        })
         .collect()
 }
 
@@ -508,5 +870,118 @@ paths = ["~/.brand-new"]
         assert_eq!(pos(&merged, "codex"), pos(&builtin, "codex"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---------------- 自定义目录（任意 Agent）
+
+    #[test]
+    fn custom_slug_and_id_are_safe() {
+        assert_eq!(slug_from_name("My Agent 数据"), "custom-my-agent");
+        assert_eq!(slug_from_name("数据目录"), "custom");
+        assert_eq!(slug_from_name("---"), "custom");
+        assert_eq!(slug_from_name(&"a".repeat(40)), format!("custom-{}", "a".repeat(20)));
+        // id 必须能通过注册表校验（小写字母/数字/连字符）
+        let id = slug_from_name("Weird__Name!!42");
+        assert!(id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
+        let taken = vec!["custom-demo".to_string(), "custom-demo-2".to_string()];
+        assert_eq!(next_custom_id("custom-demo", &taken), "custom-demo-3");
+        assert_eq!(next_custom_id("custom-other", &taken), "custom-other");
+    }
+
+    #[test]
+    fn custom_path_cleanup_and_guard() {
+        assert!(clean_custom_path(Path::new("   ")).is_err());
+        assert!(clean_custom_path(Path::new("%NOPE%/x")).is_err());
+
+        #[cfg(windows)]
+        {
+            // 绝对路径原样（去引号与尾部分隔符）
+            let p = clean_custom_path(Path::new(r#"  "C:\Data\MyAgent\"  "#)).unwrap();
+            assert_eq!(p, PathBuf::from(r"C:\Data\MyAgent"));
+
+            // 盘符根 / 系统目录 / Program Files 子树 / UNC 一律拒绝
+            assert!(custom_target_error(Path::new(r"C:\")).is_some());
+            assert!(custom_target_error(Path::new(r"C:\Windows\System32\x")).is_some());
+            assert!(custom_target_error(Path::new(r"C:\Program Files\App\data")).is_some());
+            assert!(custom_target_error(Path::new(r"\\server\share\data")).is_some());
+            // 普通数据目录放行
+            let ok = Path::new(r"C:\Users\someone\AppData\Roaming\SomeAgent");
+            assert!(custom_target_error(ok).is_none());
+
+            // 家目录 / AppData 根（及其上层）拒绝 —— 可以把整份配置搬走
+            let home = paths::home_dir().unwrap();
+            assert!(custom_target_error(&home).is_some());
+            assert!(custom_target_error(&home.join("AppData").join("Roaming")).is_some());
+        }
+    }
+
+    #[test]
+    fn custom_file_roundtrip_and_merge() {
+        let dir = std::env::temp_dir().join(format!("acm-custom-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = CustomFile {
+            schema_version: 1,
+            agents: vec![CustomEntry {
+                id: "custom-myagent".into(),
+                name: "我的 Agent".into(),
+                note: CUSTOM_NOTE.into(),
+                paths: vec![r"C:\Data\MyAgent".into()],
+            }],
+        };
+        let p = dir.join("custom.toml");
+        write_custom_file(&p, &file).unwrap();
+
+        // 读回来一致
+        let back = read_custom_file(&p).unwrap();
+        assert_eq!(back.agents.len(), 1);
+        assert_eq!(back.agents[0].id, "custom-myagent");
+        assert_eq!(back.agents[0].paths, vec![r"C:\Data\MyAgent".to_string()]);
+
+        // load_from 把内置与 custom 合并：自定义条目追加在末尾
+        let merged = load_from(None, Some(&p)).unwrap();
+        let last = merged.last().unwrap();
+        assert_eq!(last.id, "custom-myagent");
+        assert_eq!(last.name, "我的 Agent");
+        assert!(last.env_relocate.is_none() && last.launch_args.is_empty());
+        assert_eq!(crate::strategy::recommend(last).kind, "junction", "自定义目录默认走目录联接");
+        let def = entry_to_def(&file.agents[0]);
+        assert_eq!(def.note.as_deref(), Some(CUSTOM_NOTE));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn custom_add_list_remove_roundtrip() {
+        let base = std::env::temp_dir().join(format!("acm-custom-it-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let data = base.join("MyAgentData");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("cache.bin"), b"x").unwrap();
+        let reg = base.join("custom.toml");
+
+        // 添加：校验 + 落盘
+        let def = add_custom_dir_to(&data, Some("我的测试 Agent"), &reg).unwrap();
+        assert!(def.id.starts_with("custom-myagentdata"), "id={}", def.id);
+        assert_eq!(def.name, "我的测试 Agent");
+        assert_eq!(def.paths, vec![data.to_string_lossy().to_string()]);
+        assert_eq!(crate::strategy::recommend(&def).kind, "junction");
+        let file = read_custom_file(&reg).unwrap();
+        assert_eq!(file.agents.len(), 1);
+        assert_eq!(file.agents[0].id, def.id);
+
+        // 同一个目录重复添加被拒
+        let again = add_custom_dir_to(&data, None, &reg).unwrap_err();
+        assert!(again.contains("已经添加过"), "err={again}");
+
+        // 目录不存在被拒
+        assert!(add_custom_dir_to(&base.join("nope"), None, &reg).is_err());
+
+        // 移除：条目消失、文件清理
+        assert!(remove_custom_dir_from(&def.id, &reg).unwrap());
+        assert!(!reg.exists());
+        assert!(!remove_custom_dir_from(&def.id, &reg).unwrap());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
