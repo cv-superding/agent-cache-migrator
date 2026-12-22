@@ -463,11 +463,7 @@ code {
 
 /* ---------- 概览 ---------- */
 .ovtop {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 20px;
-  flex-wrap: wrap;
+  display: block;
 }
 .bigsize {
   min-width: 0;
@@ -509,21 +505,25 @@ code {
 }
 
 .method {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 12px;
+  row-gap: 4px;
+  align-items: center;
+  margin-top: 16px;
   background: #f8f9fb;
   border: 1px solid var(--line2);
   border-radius: 12px;
-  padding: 11px 14px;
-  min-width: 300px;
-  max-width: 460px;
-  flex: 1 1 380px;
+  padding: 10px 14px;
 }
 .method .mk {
-  font-size: 10.5px;
+  grid-column: 1;
+  font-size: 11px;
   color: var(--faint);
   letter-spacing: 0.04em;
-  margin-bottom: 6px;
 }
 .method .mv {
+  grid-column: 2;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -535,19 +535,19 @@ code {
   word-break: break-all;
 }
 .method .mnote {
-  margin-top: 5px;
+  grid-column: 2;
   font-size: 11.5px;
   color: var(--muted);
   line-height: 1.55;
 }
 .method .malt {
-  margin-top: 3px;
+  grid-column: 2;
   font-size: 11px;
   color: var(--faint);
   line-height: 1.5;
 }
 .method .mact {
-  margin-top: 5px;
+  grid-column: 2;
 }
 
 .paths {
