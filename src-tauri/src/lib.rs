@@ -122,8 +122,8 @@ async fn plan(agent_id: String, dest_root: String) -> Result<Value, String> {
 
 /// 执行迁移。进度通过 `migrate-progress` 事件推送。
 ///
-/// `with_env`：迁移成功后顺带设置官方重定位环境变量（联接 + 变量双保险）；
-/// 结果作为 `set-env` 步骤附加到报告里，失败不推翻迁移本身。
+/// `with_env`：迁移成功后顺带设置官方重定位环境变量（仅对目录联接方式有意义；
+/// env 方式已经在迁移内核里自动设置好了）。失败不推翻迁移本身。
 #[tauri::command]
 async fn migrate_agent(
     app: tauri::AppHandle,
@@ -143,7 +143,7 @@ async fn migrate_agent(
             let _ = emit_app.emit(PROGRESS_EVENT, &pr);
         };
         let mut rep = migrate::run(&p, &mut cb);
-        if with_env.unwrap_or(false) && rep.ok {
+        if with_env.unwrap_or(false) && rep.ok && rep.method == "junction" {
             let detail = match migrate::env_relocate_apply(&def, Some(Path::new(&dest_root)), false)
             {
                 Ok(msg) => migrate::StepResult {
@@ -504,6 +504,11 @@ fn resolve(agent_id: &str) -> Result<(acm_core::AgentDef, PathBuf), String> {
     }
     if let Some(p) = migrated {
         return Ok((def, p));
+    }
+    // env / 启动参数迁移后原路径被改名成快照、不存在也不是联接 ——
+    // 回滚仍需拿到原路径（否则界面会报「数据目录都不存在」，回滚按钮失效）
+    if let Some(e) = acm_core::migrate::relocated_entries(&def.id).into_iter().next() {
+        return Ok((def, PathBuf::from(e.src)));
     }
     Err(format!("{} 的数据目录都不存在", def.name))
 }

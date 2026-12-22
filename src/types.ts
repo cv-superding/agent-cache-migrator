@@ -22,6 +22,10 @@ export interface PathHit {
   linkBroken: boolean;
   measure: Measure;
   sizeText: string;
+  /** 非联接方式（env / launch_arg）迁移后已重定位 */
+  relocated?: boolean;
+  relocateMethod?: string | null;
+  relocateDest?: string | null;
 }
 
 export interface BrokenLink {
@@ -128,6 +132,11 @@ export interface Plan {
   /** ≥1GB 的大文件数（用于预估复制耗时；undefined = 旧版后端） */
   largeFiles?: number;
   largeFilesCapped?: boolean;
+  /** 自动匹配的迁移方式：junction | env | launch_arg */
+  method?: string;
+  envVar?: string | null;
+  launchArgs?: string[];
+  shortcutExes?: string[];
 }
 
 export interface StepResult {
@@ -161,6 +170,9 @@ export interface MigrateReport {
   steps: StepResult[];
   error: string | null;
   rolledBack: boolean;
+  /** 实际执行的迁移方式：junction | env | launch_arg */
+  method?: string;
+  envVar?: string | null;
 }
 
 export interface Snapshot {
@@ -201,7 +213,7 @@ export function agentState(a: DetectedAgent): AgentState {
   // 应用都不在了，还谈「迁移过没」没意义 —— 这是「已卸载，只剩缓存」
   if (a.installed === false) return "orphan";
   // 🔴 断链不算已迁移 —— 数据其实没接上
-  if (a.paths.some((p) => p.isLink && !p.linkBroken)) return "moved";
+  if (a.paths.some((p) => (p.isLink && !p.linkBroken) || p.relocated)) return "moved";
   return "free";
 }
 

@@ -189,8 +189,8 @@ struct LinkRow {
 }
 
 /// 展开 `--user-data-dir={dest}`，得到最终要写进快捷方式的参数串。
-fn build_args(def: &AgentDef, dest: &Path) -> String {
-    def.launch_args
+fn build_args(launch_args: &[String], dest: &Path) -> String {
+    launch_args
         .iter()
         .map(|a| a.replace("{dest}", &dest.to_string_lossy()))
         .collect::<Vec<_>>()
@@ -200,21 +200,31 @@ fn build_args(def: &AgentDef, dest: &Path) -> String {
 /// **执行**：把所有指向该应用的快捷方式改成带启动参数，并备份原值。
 ///
 /// 目标目录不存在时先建 —— Chromium 在 `--user-data-dir` 指向不存在目录时会自己建，
-/// 但提前建好更稳（也方便迁移把数据搬进去）。
+/// 但提前建好更稳（数据由迁移流程先复制进去）。
 pub fn apply_launch_args(def: &AgentDef, dest_root: &Path) -> Result<ApplyReport, String> {
-    if def.launch_args.is_empty() || def.shortcut_exes.is_empty() {
-        return Err(format!("{} 没有声明 launch_args / shortcut_exes", def.name));
-    }
     let dest = dest_for(def, dest_root);
-    if !dest.exists() {
-        std::fs::create_dir_all(&dest).map_err(|e| format!("建目标目录失败：{e}"))?;
+    apply_launch_args_to(&def.id, &def.launch_args, &def.shortcut_exes, &dest)
+}
+
+/// [`apply_launch_args`] 的显式版本：直接给 id / 参数模板 / 可执行文件名 / 最终目标目录。
+/// 迁移内核用它，避免把整个 `AgentDef` 再传一遍（也是 `launch_args` 自动执行的落点）。
+pub fn apply_launch_args_to(
+    id: &str,
+    launch_args: &[String],
+    shortcut_exes: &[String],
+    dest: &Path,
+) -> Result<ApplyReport, String> {
+    if launch_args.is_empty() || shortcut_exes.is_empty() {
+        return Err(format!("{id} 没有声明 launch_args / shortcut_exes"));
     }
-    let want = build_args(def, &dest);
+    if !dest.exists() {
+        std::fs::create_dir_all(dest).map_err(|e| format!("建目标目录失败：{e}"))?;
+    }
+    let want = build_args(launch_args, dest);
 
     let all = all_links();
     let rows = read_links(&all)?;
-    let exes: Vec<String> = def
-        .shortcut_exes
+    let exes: Vec<String> = shortcut_exes
         .iter()
         .map(|s| s.to_ascii_lowercase())
         .collect();
@@ -253,7 +263,7 @@ pub fn apply_launch_args(def: &AgentDef, dest_root: &Path) -> Result<ApplyReport
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
     let backup = crate::paths::expand("%APPDATA%/AgentCache/lnk-backup")
         .ok_or_else(|| "展开 %APPDATA% 失败".to_string())?
-        .join(format!("{}-{stamp}", def.id));
+        .join(format!("{id}-{stamp}"));
     std::fs::create_dir_all(&backup).map_err(|e| format!("建备份目录失败：{e}"))?;
     let mut changed = Vec::new();
     for (p, before) in &targets {
@@ -272,7 +282,7 @@ pub fn apply_launch_args(def: &AgentDef, dest_root: &Path) -> Result<ApplyReport
         });
     }
     let manifest = serde_json::json!({
-        "agent": def.id,
+        "agent": id,
         "dest": rep.dest,
         "newArgs": want,
         "links": changed,

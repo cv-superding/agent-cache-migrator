@@ -493,6 +493,8 @@ pub fn detect_with_install(
     let mut how: Vec<String> = Vec::new();
     let mut hits: Vec<PathHit> = Vec::new();
     let mut total = Measure::default();
+    // 非联接方式（env / launch_arg）迁移成功后原路径不存在了 —— 靠登记表认出「已迁移」
+    let relocated_entries = crate::migrate::relocated_entries(&def.id);
 
     for tpl in &def.paths {
         let Some(resolved) = paths::expand(tpl) else {
@@ -508,12 +510,25 @@ pub fn detect_with_install(
         };
         let link_broken = matches!(kind, EntryKind::Link { broken: true, .. });
 
-        let m = if opts.measure && !matches!(kind, EntryKind::Missing | EntryKind::File) {
-            fsutil::measure(
-                &resolved,
-                opts.cap_files,
-                Duration::from_secs(opts.cap_secs),
-            )
+        let reloc = if matches!(kind, EntryKind::Missing) {
+            relocated_entries.iter().find(|e| {
+                crate::migrate::same_path(std::path::Path::new(&e.src), &resolved)
+                    && std::path::Path::new(&e.dest).is_dir()
+            })
+        } else {
+            None
+        };
+        let relocated = reloc.is_some();
+        let relocate_method = reloc.map(|e| e.method.clone());
+        let relocate_dest = reloc.map(|e| e.dest.clone());
+        let measure_at: &std::path::Path = reloc
+            .map(|e| std::path::Path::new(e.dest.as_str()))
+            .unwrap_or(&resolved);
+
+        let m = if opts.measure
+            && (relocated || !matches!(kind, EntryKind::Missing | EntryKind::File))
+        {
+            fsutil::measure(measure_at, opts.cap_files, Duration::from_secs(opts.cap_secs))
         } else {
             Measure::default()
         };
@@ -521,14 +536,27 @@ pub fn detect_with_install(
         total.bytes += m.bytes;
         total.capped |= m.capped;
 
-        let kind_str = match &kind {
-            EntryKind::Missing => "missing",
-            EntryKind::File => "file",
-            EntryKind::Dir => "dir",
-            EntryKind::Link { .. } => "link",
+        let kind_str = if relocated {
+            "relocated"
+        } else {
+            match &kind {
+                EntryKind::Missing => "missing",
+                EntryKind::File => "file",
+                EntryKind::Dir => "dir",
+                EntryKind::Link { .. } => "link",
+            }
         };
         if !matches!(kind, EntryKind::Missing) {
             how.push(format!("存在 {tpl}"));
+        } else if let Some(d) = &relocate_dest {
+            how.push(format!(
+                "已用{}重定位到 {d}",
+                if relocate_method.as_deref() == Some("env") {
+                    "环境变量"
+                } else {
+                    "启动参数"
+                }
+            ));
         }
 
         hits.push(PathHit {
@@ -540,6 +568,9 @@ pub fn detect_with_install(
             link_broken,
             measure: m,
             size_text: size_text(&m, kind_str),
+            relocated,
+            relocate_method,
+            relocate_dest,
         });
     }
 

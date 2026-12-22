@@ -205,6 +205,15 @@ pub struct PathHit {
     pub measure: crate::fsutil::Measure,
     /// 真实的文件数/字节数在界面上要标「约」还是精确
     pub size_text: String,
+    /// 非联接方式（env / launch_arg）迁移后是否已重定位
+    #[serde(default)]
+    pub relocated: bool,
+    /// `env` | `launch_arg`
+    #[serde(default)]
+    pub relocate_method: Option<String>,
+    /// 重定位后的真实目标目录
+    #[serde(default)]
+    pub relocate_dest: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -230,6 +239,9 @@ impl DetectedAgent {
             return "orphan";
         }
         if self.paths.iter().any(|p| p.is_link && !p.link_broken) {
+            return "moved";
+        }
+        if self.paths.iter().any(|p| p.relocated) {
             return "moved";
         }
         "free"
@@ -261,6 +273,9 @@ mod state_tests {
             link_broken: broken,
             measure: Measure::default(),
             size_text: "—".into(),
+            relocated: false,
+            relocate_method: None,
+            relocate_dest: None,
         }
     }
 
@@ -313,6 +328,18 @@ mod state_tests {
         // 没装
         let d = agent(false, vec![], vec![]);
         assert_eq!(d.state(), "absent");
+    }
+
+    #[test]
+    fn relocated_counts_as_moved() {
+        // env / 启动参数迁移后原路径不存在（没有联接），登记表标记 relocated 也应算已迁移
+        let mut h = hit(false, false);
+        h.kind = "relocated".into();
+        h.relocated = true;
+        h.relocate_method = Some("env".into());
+        h.relocate_dest = Some(r"D:\x".into());
+        let a = agent(true, vec![h], vec![]);
+        assert_eq!(a.state(), "moved");
     }
 }
 

@@ -63,6 +63,10 @@ pub struct MigrateReport {
     pub error: Option<String>,
     /// 失败后是否已经自动回滚干净
     pub rolled_back: bool,
+    /// 实际执行的迁移方式：`junction` | `env` | `launch_arg`
+    pub method: String,
+    /// env 方式下设置的变量名
+    pub env_var: Option<String>,
 }
 
 impl MigrateReport {
@@ -75,6 +79,8 @@ impl MigrateReport {
             steps: Vec::new(),
             error: None,
             rolled_back: false,
+            method: "junction".into(),
+            env_var: None,
         }
     }
 
@@ -138,6 +144,14 @@ pub struct Plan {
     /// 校验阶段跳过的 glob（来自 `agents.toml` 的 `skip` 字段）。
     /// 复制仍会全量复制；只是这些条目**不参与「0 差异」收敛判定**。
     pub skip: Vec<String>,
+    /// 自动匹配并实际执行的迁移方式：`junction` | `env` | `launch_arg`
+    pub method: String,
+    /// env 方式对应的环境变量名
+    pub env_var: Option<String>,
+    /// launch_arg 方式写入快捷方式的参数模板
+    pub launch_args: Vec<String>,
+    /// launch_arg 方式要匹配的可执行文件名
+    pub shortcut_exes: Vec<String>,
 }
 
 /// 目标卷的文件系统名（如 `NTFS`、`exFAT`）。
@@ -292,6 +306,24 @@ pub fn plan(def: &AgentDef, src: &Path, dest_root: &Path) -> Result<Plan, String
     let mut blockers = Vec::new();
     let mut warnings = Vec::new();
 
+    // 自动匹配最优迁移方式（env / launch_arg / junction）。
+    // 只对主数据目录启用 env / 启动参数 —— 多目录 Agent 的其余目录仍走目录联接，
+    // 否则变量/启动参数会把所有目录指到同一个落点（数据互踩）。
+    let strat = crate::strategy::recommend(def);
+    let is_primary = same_path(&dest, &dest_root.join(&def.id));
+    let (method, env_var) = if is_primary {
+        match strat.kind.as_str() {
+            "env" => (
+                "env".to_string(),
+                def.env_relocate.as_ref().map(|e| e.env.clone()),
+            ),
+            "launch_arg" => ("launch_arg".to_string(), None),
+            _ => ("junction".to_string(), None),
+        }
+    } else {
+        ("junction".to_string(), None)
+    };
+
     // ⓪ 目标卷文件系统：非 NTFS 一律拦下（Windows）
     // exFAT/FAT32 不支持 NTFS 属性与 ACL —— robocopy /COPY:DAT 会失败，
     // FAT32 还有 4GB 单文件上限。同类工具（OPTOPIA、DriveKeeper）也都强制 NTFS。
@@ -389,14 +421,33 @@ pub fn plan(def: &AgentDef, src: &Path, dest_root: &Path) -> Result<Plan, String
             fsutil::human(dest_existing.bytes)
         ));
     }
-    if let Some(env) = &def.env_relocate {
-        warnings.push(format!(
-            "这个 Agent 官方支持用环境变量 {} 重定位数据目录。\
-             当前走「搬目录 + 建联接」（对应用透明、更通用）；\
-             也可以用 `acm env {id}` 自动设置该变量（更干净、不留联接）。",
-            env.env,
-            id = def.id
-        ));
+    match method.as_str() {
+        "env" => {
+            let var = env_var.as_deref().unwrap_or("环境变量");
+            warnings.push(format!(
+                "已自动匹配最优方式：环境变量 {var} —— 会把数据搬到目标盘并设置该变量，\
+                 原路径不再留目录联接（重启终端 / 应用后生效）。"
+            ));
+            if let Some(env) = &def.env_relocate {
+                if let Some(cur) = crate::envvar::get(&env.env) {
+                    if !same_path(Path::new(&cur), src) && !same_path(Path::new(&cur), &dest) {
+                        warnings.push(format!(
+                            "环境变量 {} 当前指向 {cur} —— 迁移后会改为指向 {}",
+                            env.env,
+                            dest.display()
+                        ));
+                    }
+                }
+            }
+        }
+        "launch_arg" => {
+            warnings.push(
+                "已自动匹配最优方式：启动参数 —— 会把数据搬到目标盘，并把快捷方式改为带 \
+                 --user-data-dir 启动（原路径不留联接）。找不到快捷方式时会自动改用目录联接兜底。"
+                    .to_string(),
+            );
+        }
+        _ => {}
     }
     // 多目录 Agent：本函数一次只迁一个目录，GUI 只挑主目录 —— 如实告知还有别的
     let other_paths = def
@@ -439,6 +490,10 @@ pub fn plan(def: &AgentDef, src: &Path, dest_root: &Path) -> Result<Plan, String
         large_files,
         large_files_capped: large_capped,
         skip: def.skip.clone(),
+        method,
+        env_var,
+        launch_args: def.launch_args.clone(),
+        shortcut_exes: def.shortcut_exes.clone(),
     })
 }
 
@@ -704,6 +759,104 @@ fn append_history_line(line: &serde_json::Value) {
     }
 }
 
+// ============================================================ 非联接迁移登记
+//
+// `env` / `launch_arg` 两种方式**不建目录联接**：原目录被改名成快照后，原路径就不存在了。
+// 光看「是不是联接」无法判断它是否已迁移，所以成功后在 `%APPDATA%/AgentCache/relocated.json`
+// 记一条（原路径 → 目标目录、方式、快照）。检测据此显示「已迁移」，回滚据此找回目标目录、
+// 撤销环境变量 / 还原快捷方式。联接方式不写这个文件。
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelocatedEntry {
+    pub agent_id: String,
+    pub src: String,
+    pub dest: String,
+    /// `env` | `launch_arg`
+    pub method: String,
+    pub snapshot: String,
+    pub at: String,
+    #[serde(default)]
+    pub env_var: Option<String>,
+}
+
+/// 登记文件：`%APPDATA%/AgentCache/relocated.json`（单元测试里返回 None，不碰真实配置）。
+pub fn relocated_path() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    crate::paths::roaming_dir().map(|d| d.join("AgentCache").join("relocated.json"))
+}
+
+fn save_relocated(entries: &[RelocatedEntry]) {
+    let Some(p) = relocated_path() else { return };
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(entries) {
+        let _ = std::fs::write(&p, text);
+    }
+}
+
+/// 读出所有非联接迁移登记（给检测 / 回滚 / 界面用）。
+pub fn load_relocated() -> Vec<RelocatedEntry> {
+    let Some(p) = relocated_path() else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(&p) else {
+        return Vec::new();
+    };
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+/// 某个 Agent 的非联接迁移登记。
+pub fn relocated_entries(agent_id: &str) -> Vec<RelocatedEntry> {
+    load_relocated()
+        .into_iter()
+        .filter(|e| e.agent_id == agent_id)
+        .collect()
+}
+
+/// 登记一次成功的 env / launch_arg 迁移（同一 src 覆盖旧记录）。
+pub fn record_relocated(
+    agent_id: &str,
+    src: &Path,
+    dest: &Path,
+    method: &str,
+    snapshot: &Path,
+    env_var: Option<&str>,
+) {
+    if relocated_path().is_none() {
+        return;
+    }
+    let mut all = load_relocated();
+    all.retain(|e| !(e.agent_id == agent_id && same_path(Path::new(&e.src), src)));
+    all.push(RelocatedEntry {
+        agent_id: agent_id.to_string(),
+        src: src.to_string_lossy().to_string(),
+        dest: dest.to_string_lossy().to_string(),
+        method: method.to_string(),
+        snapshot: snapshot.to_string_lossy().to_string(),
+        at: chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string(),
+        env_var: env_var.map(|s| s.to_string()),
+    });
+    save_relocated(&all);
+}
+
+/// 撤销某条登记（回滚时调用）。返回被撤销的条目（若有）。
+pub fn remove_relocated(agent_id: &str, src: &Path) -> Option<RelocatedEntry> {
+    if relocated_path().is_none() {
+        return None;
+    }
+    let mut all = load_relocated();
+    let pos = all
+        .iter()
+        .position(|e| e.agent_id == agent_id && same_path(Path::new(&e.src), src))?;
+    let entry = all.remove(pos);
+    save_relocated(&all);
+    Some(entry)
+}
+
 fn run_inner(plan: &Plan, cb: &mut dyn FnMut(Progress), opts: RunOptions) -> MigrateReport {
     let src = PathBuf::from(&plan.src);
     let dest = PathBuf::from(&plan.dest);
@@ -866,67 +1019,233 @@ fn run_inner(plan: &Plan, cb: &mut dyn FnMut(Progress), opts: RunOptions) -> Mig
     };
     r.snapshot = Some(snapshot.to_string_lossy().to_string());
 
-    // ④ 建联接
-    cb(Progress {
-        step: "linking".into(),
-        detail: "正在建立目录联接".into(),
-        percent: Some(90),
-    });
-    if let Err(e) = imp::make_junction(&src, &dest) {
-        r.steps.push(StepResult {
-            name: "建联接".into(),
-            ok: false,
-            detail: e.clone(),
-        });
-        // 回滚：把快照改回去。**只有改名真的成功**才清掉 snapshot 字段
-        // —— 失败时快照还躺在原地，报告里必须留着这个路径给人手工处理。
-        r.rolled_back = imp::rename_back(&snapshot, &src).is_ok();
-        if r.rolled_back {
-            r.snapshot = None;
-        }
-        return r.fail(e);
-    }
-    r.steps.push(StepResult {
-        name: "建联接".into(),
-        ok: true,
-        detail: format!("{} → {}", src.display(), dest.display()),
-    });
+    // ④ 收尾：按自动匹配的最优方式（env / launch_arg / junction）
+    let mut applied_junction = true;
+    let mut launch_backup: Option<PathBuf> = None;
+    let mut env_old: Option<Option<String>> = None;
 
-    // ⑤ 穿过联接验证 —— 光看联接建成了不够，得真的读到一个文件
-    cb(Progress {
-        step: "verifying-link".into(),
-        detail: "正在穿过联接验证可读性".into(),
-        percent: Some(97),
-    });
-    match imp::verify_through_link(&src, &dest) {
-        Ok(n) => r.steps.push(StepResult {
-            name: "验证联接".into(),
-            ok: true,
-            detail: format!("直接读原路径，看到 {n} 个条目"),
-        }),
-        Err(e) => {
+    if plan.method == "env" {
+        if let Some(var) = plan.env_var.as_deref() {
+            cb(Progress {
+                step: "env".into(),
+                detail: format!("正在设置环境变量 {var}"),
+                percent: Some(90),
+            });
+            let old = crate::envvar::get(var);
+            match crate::envvar::set(var, &dest.to_string_lossy()) {
+                Ok(()) => {
+                    env_old = Some(old.clone());
+                    let mut detail = format!("已设置 {var} = {}", dest.display());
+                    if let Some(o) = &old {
+                        detail.push_str(&format!("（原值 {o}）"));
+                    }
+                    append_env_history(&plan.agent_id, var, "set", &detail);
+                    r.steps.push(StepResult {
+                        name: "环境变量".into(),
+                        ok: true,
+                        detail,
+                    });
+                    r.env_var = Some(var.to_string());
+                    r.method = "env".into();
+                    applied_junction = false;
+                }
+                Err(e) => {
+                    r.steps.push(StepResult {
+                        name: "环境变量".into(),
+                        ok: false,
+                        detail: format!("{e}（自动改用目录联接兜底）"),
+                    });
+                }
+            }
+        }
+    } else if plan.method == "launch_arg"
+        && !plan.launch_args.is_empty()
+        && !plan.shortcut_exes.is_empty()
+    {
+        cb(Progress {
+            step: "launch-arg".into(),
+            detail: "正在把快捷方式改为带启动参数".into(),
+            percent: Some(90),
+        });
+        match crate::shortcuts::apply_launch_args_to(
+            &plan.agent_id,
+            &plan.launch_args,
+            &plan.shortcut_exes,
+            &dest,
+        ) {
+            Ok(rep) if !rep.changed.is_empty() && rep.problems.is_empty() => {
+                launch_backup = rep.backup.as_deref().map(PathBuf::from);
+                r.steps.push(StepResult {
+                    name: "启动参数".into(),
+                    ok: true,
+                    detail: format!("已改 {} 个快捷方式 → {}", rep.changed.len(), rep.dest),
+                });
+                r.method = "launch_arg".into();
+                applied_junction = false;
+            }
+            Ok(rep) => {
+                // 部分失败或没有快捷方式：先把改过的还原，再用目录联接兜底（对所有启动方式都生效）
+                if let Some(b) = rep.backup.as_deref() {
+                    let _ = crate::shortcuts::restore(Path::new(b));
+                }
+                let why = if rep.problems.is_empty() {
+                    "没有找到指向该应用的快捷方式".to_string()
+                } else {
+                    rep.problems.join("；")
+                };
+                r.steps.push(StepResult {
+                    name: "启动参数".into(),
+                    ok: false,
+                    detail: format!("{why}（自动改用目录联接兜底）"),
+                });
+            }
+            Err(e) => {
+                r.steps.push(StepResult {
+                    name: "启动参数".into(),
+                    ok: false,
+                    detail: format!("{e}（自动改用目录联接兜底）"),
+                });
+            }
+        }
+    }
+
+    if applied_junction {
+        // 兜底 / 默认：目录联接（env 设置失败、启动参数不可用时也会自动退到这里）
+        cb(Progress {
+            step: "linking".into(),
+            detail: "正在建立目录联接".into(),
+            percent: Some(90),
+        });
+        if let Err(e) = imp::make_junction(&src, &dest) {
             r.steps.push(StepResult {
-                name: "验证联接".into(),
+                name: "建联接".into(),
                 ok: false,
                 detail: e.clone(),
             });
-            let _ = imp::remove_junction(&src);
+            // 回滚：把快照改回去。**只有改名真的成功**才清掉 snapshot 字段
+            // —— 失败时快照还躺在原地，报告里必须留着这个路径给人手工处理。
             r.rolled_back = imp::rename_back(&snapshot, &src).is_ok();
-            // 同样只在回滚成功时清掉：失败的话快照还在，路径得留给用户
             if r.rolled_back {
                 r.snapshot = None;
             }
             return r.fail(e);
         }
+        r.steps.push(StepResult {
+            name: "建联接".into(),
+            ok: true,
+            detail: format!("{} → {}", src.display(), dest.display()),
+        });
+
+        // ⑤ 穿过联接验证 —— 光看联接建成了不够，得真的读到一个文件
+        cb(Progress {
+            step: "verifying-link".into(),
+            detail: "正在穿过联接验证可读性".into(),
+            percent: Some(97),
+        });
+        match imp::verify_through_link(&src, &dest) {
+            Ok(n) => r.steps.push(StepResult {
+                name: "验证联接".into(),
+                ok: true,
+                detail: format!("直接读原路径，看到 {n} 个条目"),
+            }),
+            Err(e) => {
+                r.steps.push(StepResult {
+                    name: "验证联接".into(),
+                    ok: false,
+                    detail: e.clone(),
+                });
+                let _ = imp::remove_junction(&src);
+                r.rolled_back = imp::rename_back(&snapshot, &src).is_ok();
+                // 同样只在回滚成功时清掉：失败的话快照还在，路径得留给用户
+                if r.rolled_back {
+                    r.snapshot = None;
+                }
+                return r.fail(e);
+            }
+        }
+    } else {
+        // 非联接方式：目标目录就是数据的真实落点，确认它可读
+        cb(Progress {
+            step: "verifying-link".into(),
+            detail: "正在验证目标目录可读性".into(),
+            percent: Some(97),
+        });
+        match verify_readable_dir(&dest) {
+            Ok(n) => r.steps.push(StepResult {
+                name: "验证".into(),
+                ok: true,
+                detail: format!("直接读目标目录，看到 {n} 个条目"),
+            }),
+            Err(e) => {
+                // 指向坏目录那就把环境变量 / 快捷方式撤回去，再回滚快照
+                if r.method == "env" {
+                    if let Some(var) = plan.env_var.as_deref() {
+                        match env_old.as_ref() {
+                            Some(Some(v)) => {
+                                let _ = crate::envvar::set(var, v);
+                            }
+                            _ => {
+                                let _ = crate::envvar::remove(var);
+                            }
+                        }
+                    }
+                } else if r.method == "launch_arg" {
+                    if let Some(b) = &launch_backup {
+                        let _ = crate::shortcuts::restore(b);
+                    }
+                }
+                r.steps.push(StepResult {
+                    name: "验证".into(),
+                    ok: false,
+                    detail: e.clone(),
+                });
+                r.rolled_back = imp::rename_back(&snapshot, &src).is_ok();
+                if r.rolled_back {
+                    r.snapshot = None;
+                }
+                return r.fail(e);
+            }
+        }
     }
 
-    cb(Progress {
-        step: "done".into(),
-        detail: "迁移完成 —— 重启应用后，新的写入会直接落到目标盘".into(),
-        percent: Some(100),
-    });
+    if applied_junction {
+        cb(Progress {
+            step: "done".into(),
+            detail: "迁移完成 —— 重启应用后，新的写入会直接落到目标盘".into(),
+            percent: Some(100),
+        });
+    } else {
+        record_relocated(
+            &plan.agent_id,
+            &src,
+            &dest,
+            &r.method,
+            &snapshot,
+            plan.env_var.as_deref(),
+        );
+        let detail = if r.method == "env" {
+            format!(
+                "迁移完成 —— 环境变量 {} 已指向目标盘，重启终端 / 应用后生效",
+                plan.env_var.as_deref().unwrap_or("")
+            )
+        } else {
+            "迁移完成 —— 快捷方式已改为带参数启动，重启应用后生效".to_string()
+        };
+        cb(Progress {
+            step: "done".into(),
+            detail,
+            percent: Some(100),
+        });
+    }
     r.ok = true;
     r
+}
+
+/// 直接读目标目录，确认非联接方式（env / 启动参数）的落点真的可读。
+fn verify_readable_dir(dest: &Path) -> Result<u64, String> {
+    let rd = std::fs::read_dir(dest)
+        .map_err(|e| format!("目标目录 {} 读不了：{e}", dest.display()))?;
+    Ok(rd.flatten().count() as u64)
 }
 
 /// 回滚：把某个 agent 的快照改回原位（联接必须先摘掉）。
@@ -954,6 +1273,77 @@ pub fn rollback(def: &AgentDef, src: &Path) -> Result<String, String> {
     }
 
     let mut msgs: Vec<String> = Vec::new();
+
+    // 非联接方式（env / launch_arg）迁移：原路径不是联接、目标目录是数据的真实落点。
+    // 回滚前同样要先抢救迁移后新增 / 变更的文件，再撤销环境变量 / 还原快捷方式。
+    let reloc = load_relocated()
+        .into_iter()
+        .find(|e| e.agent_id == def.id && same_path(Path::new(&e.src), src));
+    let mut reloc_to_clear = false;
+    if let Some(e) = &reloc {
+        if !fsutil::is_link(src) {
+            let target = PathBuf::from(&e.dest);
+            if target.is_dir() {
+                let ts = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+                let name = target
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "data".to_string());
+                let rescue = target.with_file_name(format!("{name}.rescued-{ts}"));
+                match rescue_changed_files(&target, &snap, &rescue) {
+                    Ok((n, bytes)) if n > 0 => msgs.push(format!(
+                        "⚠ 迁移后新增/变更的 {} 个文件（{}）已先备份到 {}",
+                        n,
+                        fsutil::human(bytes),
+                        rescue.display()
+                    )),
+                    Ok(_) => {}
+                    Err(err) => {
+                        return Err(format!(
+                            "备份迁移后新增数据失败，已中止回滚（快照与环境变量 / 快捷方式都未动）：{err}"
+                        ))
+                    }
+                }
+            }
+            if e.method == "env" {
+                if let Some(var) = e.env_var.as_deref() {
+                    if let Some(cur) = crate::envvar::get(var) {
+                        let norm = |s: &str| s.trim_end_matches(['\\', '/']).to_string();
+                        if norm(&cur).eq_ignore_ascii_case(&norm(&e.dest)) {
+                            match crate::envvar::remove(var) {
+                                Ok(()) => {
+                                    let detail =
+                                        format!("回滚时自动撤销（原指向 {cur}）");
+                                    append_env_history(&def.id, var, "unset", &detail);
+                                    msgs.push(format!("已撤销环境变量 {var}（原指向 {cur}）"));
+                                }
+                                Err(err) => msgs.push(format!(
+                                    "⚠ 环境变量 {var} 撤销失败（{err}）—— 它仍指向 {cur}，\
+                                     请手工执行 acm env {} --unset",
+                                    def.id
+                                )),
+                            }
+                        } else {
+                            msgs.push(format!(
+                                "⚠ 环境变量 {var} 当前指向 {cur}（不是本次迁移目标），未自动撤销"
+                            ));
+                        }
+                    }
+                }
+            } else if e.method == "launch_arg" {
+                if let Some(b) = crate::shortcuts::backups(&def.id).into_iter().next() {
+                    match crate::shortcuts::restore(Path::new(&b)) {
+                        Ok(n) => msgs.push(format!("已还原 {n} 个快捷方式的启动参数")),
+                        Err(err) => msgs.push(format!(
+                            "⚠ 还原快捷方式启动参数失败（{err}）—— 请手工去掉 --user-data-dir 参数"
+                        )),
+                    }
+                }
+            }
+            reloc_to_clear = true;
+        }
+    }
+
     if fsutil::is_link(src) {
         // 迁移后新数据在联接目标里 —— 摘链接前先抢救
         if let Some(target) = fsutil::link_target(src).filter(|t| t.is_dir()) {
@@ -1011,6 +1401,9 @@ pub fn rollback(def: &AgentDef, src: &Path) -> Result<String, String> {
         imp::remove_junction(src)?;
     }
     imp::rename_back(&snap, src)?;
+    if reloc_to_clear {
+        remove_relocated(&def.id, src);
+    }
     let mut msg = format!(
         "已回滚：{} → {}（agent {}）",
         snap.display(),

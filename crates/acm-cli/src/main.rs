@@ -258,6 +258,13 @@ fn print_report(all: &[acm_core::DetectedAgent], measured: bool) {
             if let Some(t) = &p.link_target {
                 let flag = if p.link_broken { "  ⚠ 断链" } else { "" };
                 println!("        → {t}{flag}");
+            } else if let Some(t) = &p.relocate_dest {
+                let how = if p.relocate_method.as_deref() == Some("env") {
+                    "环境变量"
+                } else {
+                    "启动参数"
+                };
+                println!("        → {t}（{how}重定位）");
             }
         }
         for u in &a.updaters {
@@ -369,6 +376,17 @@ fn print_plan(p: &migrate::Plan) {
         }
     );
     println!("  目标　{}", p.dest);
+    println!(
+        "  方式　{}",
+        match p.method.as_str() {
+            "env" => format!(
+                "环境变量 {}（自动匹配，原路径不留联接）",
+                p.env_var.as_deref().unwrap_or("")
+            ),
+            "launch_arg" => "启动参数 --user-data-dir（自动匹配，改快捷方式）".to_string(),
+            _ => "目录联接".to_string(),
+        }
+    );
     println!(
         "  目标盘可用　{}{}",
         fsutil::human(p.dest_free),
@@ -483,15 +501,8 @@ fn cmd_migrate(args: &[String]) -> Result<(), String> {
         .find(|d| d.id == id)
         .ok_or_else(|| format!("注册表里没有 id = {id}"))?;
 
-    // 最优解自动匹配：官方支持启动参数的应用，默认不该建联接（联接遇到重装/升级容易失效，
-    // 且需要管理员权限）。这里直接拦下并指向 acm arg，--force 才回到联接方案。
-    if !def.launch_args.is_empty() && !args.iter().any(|a| a == "--force") {
-        let plan = acm_core::strategy::recommend(def);
-        return Err(format!(
-            "{} 的最优解是「{}」：{}。\n改用：acm arg {} --dest <目标根目录>\n确实要建目录联接请加 --force。",
-            def.name, plan.label, plan.note, def.id
-        ));
-    }
+    // 最优解由 `migrate::plan` 自动匹配（env / 启动参数 / 目录联接），
+    // 这里不再拦截 —— `acm migrate` 会按推荐方式把数据搬走并完成收尾。
 
     // 🔴 Agent 可能声明多个数据目录（如 npm-cache 的两个缓存位置）——
     // 只迁第一个会留下一半在 C 盘。这里逐个迁：任一失败立即停止，其余不动。
@@ -590,7 +601,16 @@ fn cmd_migrate(args: &[String]) -> Result<(), String> {
                 );
             }
             if rep.ok {
-                println!("\n✅ 迁移完成：{} → {}", rep.src, rep.dest);
+                println!(
+                    "\n✅ 迁移完成（{}）：{} → {}",
+                    match rep.method.as_str() {
+                        "env" => "环境变量",
+                        "launch_arg" => "启动参数",
+                        _ => "目录联接",
+                    },
+                    rep.src,
+                    rep.dest
+                );
                 println!(
                     "   （原目录保留在 {}；建议先启动应用确认正常，再清理快照）",
                     rep.snapshot.as_deref().unwrap_or("?")

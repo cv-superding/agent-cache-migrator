@@ -19,12 +19,31 @@ import { classHintL, stateLabelL, t, useLang } from "./i18n";
 
 /** 迁移步骤的展示顺序（与 Rust `Progress.step` 对应）。 */
 const STEP_ORDER = ["copying", "verifying", "snapshotting", "linking", "verifying-link"];
+
+function stepOrderFor(method?: string): string[] {
+  if (method === "env") {
+    return ["copying", "verifying", "snapshotting", "env", "verifying-link"];
+  }
+  if (method === "launch_arg") {
+    return ["copying", "verifying", "snapshotting", "launch-arg", "verifying-link"];
+  }
+  return STEP_ORDER;
+}
+
+function methodLabel(method?: string, envVar?: string | null): string {
+  if (method === "env") return `环境变量 ${envVar ?? ""}`.trim();
+  if (method === "launch_arg") return "启动参数 --user-data-dir";
+  return "目录联接";
+}
+
 const STEP_LABEL: Record<string, string> = {
   copying: "复制",
   verifying: "校验",
   snapshotting: "快照",
   linking: "建联接",
-  "verifying-link": "验证联接",
+  env: "设变量",
+  "launch-arg": "改快捷方式",
+  "verifying-link": "验证",
   done: "完成",
 };
 
@@ -351,29 +370,6 @@ export default function App() {
     }
   }
 
-  /** 改用启动参数（--user-data-dir）：改快捷方式，原值已备份。 */
-  async function doApplyArg(id: string) {
-    const root = destRoot || drives?.defaultDestRoot || "";
-    if (!root) {
-      toast(t("toastArgNoDest"), "", true);
-      return;
-    }
-    setArgWorking(true);
-    try {
-      const r = await api.applyLaunchArgs(id, root);
-      if (r.changed.length > 0) {
-        toast(t("toastArgApplied"), r.changed.map((c) => c.path).join("；"));
-      } else {
-        toast(t("toastArgNone"), r.problems.join("；"), true);
-      }
-      await refreshAgents(false);
-    } catch (e) {
-      toast(t("toastArgFailed"), String(e), true);
-    } finally {
-      setArgWorking(false);
-    }
-  }
-
   async function doRestoreArg(id: string) {
     setArgWorking(true);
     try {
@@ -528,30 +524,6 @@ export default function App() {
         </>
       ),
       onOk: () => void doClose(id),
-    });
-  }
-
-  function askApplyArg(id: string) {
-    const a = agents.find((x) => x.id === id);
-    const root = askRoot();
-    setConfirm({
-      title: t("argTitle"),
-      okText: t("argOk"),
-      body: (
-        <>
-          <div className="rows">
-            <Row k="推荐方式" v={<span className="pill ok">{a?.strategy.label ?? t("rowStrategy")}</span>} />
-            <Row
-              k="目标目录"
-              v={<span className="mono">{`${root}\\${id}`}</span>}
-            />
-          </div>
-          <div className="note info" style={{ marginTop: 10 }}>
-            {t("argAutoBody")}
-          </div>
-        </>
-      ),
-      onOk: () => void doApplyArg(id),
     });
   }
 
@@ -763,11 +735,7 @@ export default function App() {
                         }}
                         onRun={() => {
                           if (!plan || plan.blockers.length) return;
-                          // 自动匹配最优解：推荐启动参数时，「开始迁移」直接按推荐执行
-                          if (cur.strategy.kind === "launch_arg" && cur.strategy.auto) {
-                            askApplyArg(cur.id);
-                            return;
-                          }
+                          // 最优解由 plan.method 自动决定：迁移会搬数据 + 按方式收尾（env / 启动参数 / 联接）
                           setConfirm({
                             title: t("migrateTitle"),
                             danger: false,
@@ -777,6 +745,14 @@ export default function App() {
                                 <div className="rows">
                                   <Row k="源" v={<span className="mono">{plan.src}</span>} />
                                   <Row k="目标" v={<span className="mono">{plan.dest}</span>} />
+                                  <Row
+                                    k="方式"
+                                    v={
+                                      <span className="pill ok">
+                                        {methodLabel(plan.method, plan.envVar)}
+                                      </span>
+                                    }
+                                  />
                                   <Row k="占用" v={human(plan.srcMeasure.bytes)} />
                                   <Row
                                     k="快照"
@@ -971,6 +947,10 @@ function OverviewPanel({
   const shown = a.paths.filter((p) => p.kind !== "missing");
   const size = exact?.total ?? a.total;
   const strategies = a.strategy;
+  const relocMethod = shown.find((p) => p.relocated)?.relocateMethod ?? null;
+  const targets = shown
+    .map((p) => p.linkTarget ?? p.relocateDest ?? null)
+    .filter((x): x is string => !!x);
 
   return (
     <section className="panel">
@@ -1039,7 +1019,11 @@ function OverviewPanel({
             const m = ex ? { bytes: ex.bytes, files: ex.files } : p.measure;
             return (
               <div key={p.resolved} className="pathrow">
-                {p.isLink ? (
+                {p.relocated ? (
+                  <span className="pill ok">
+                    {p.relocateMethod === "env" ? t("relocEnv") : t("relocArg")}
+                  </span>
+                ) : p.isLink ? (
                   p.linkBroken ? (
                     <span className="pill danger">{t("linkBroken")}</span>
                   ) : (
@@ -1049,10 +1033,13 @@ function OverviewPanel({
                   <span className="pill gray">{t("realDir")}</span>
                 )}
                 <span className="p">{p.resolved}</span>
+                {p.relocated && p.relocateDest && (
+                  <span className="ps mono">→ {p.relocateDest}</span>
+                )}
                 {shown.length > 1 && (
                   <span className="pill gray">{i === 0 ? t("pathMove") : t("pathStay")}</span>
                 )}
-                {p.kind === "dir" && m.bytes > 0 && (
+                {(p.kind === "dir" || p.relocated) && m.bytes > 0 && (
                   <span className="ps">
                     {human(m.bytes)} · {m.files.toLocaleString()}
                     {t("filesUnit")}
@@ -1066,7 +1053,11 @@ function OverviewPanel({
 
       {st === "moved" && (
         <div className="note ok" style={{ marginTop: 12 }}>
-          {t("movedNote")}
+          {relocMethod
+            ? t("movedNoteReloc", {
+                method: relocMethod === "env" ? t("relocEnv") : t("relocArg"),
+              })
+            : t("movedNote")}
         </div>
       )}
       {st === "absent" && (
@@ -1116,14 +1107,10 @@ function OverviewPanel({
       <details className="adv">
         <summary>{t("advDetails")}</summary>
         <div className="advbody">
-          {shown.some((p) => p.linkTarget) && (
+          {targets.length > 0 && (
             <KV
               k={t("rowTarget")}
-              v={
-                <span className="mono">
-                  {shown.map((p) => p.linkTarget).filter(Boolean).join("、")}
-                </span>
-              }
+              v={<span className="mono">{targets.join("、")}</span>}
             />
           )}
           {a.updaters.length > 0 && (
@@ -1272,7 +1259,9 @@ function MigratePanel({
   setWithEnv: (v: boolean) => void;
 }) {
   const can = !!plan && plan.blockers.length === 0 && !running;
-  const isArg = a.strategy.kind === "launch_arg" && a.strategy.auto;
+  const method = plan?.method ?? report?.method ?? a.strategy.kind;
+  const isEnv = method === "env";
+  const isArg = method === "launch_arg";
 
   const doneSteps = new Set(
     (report?.steps ?? []).filter((s) => s.ok).map((s) => nameToStep(s.name)),
@@ -1381,7 +1370,7 @@ function MigratePanel({
             </>
           )}
 
-          {a.envRelocate && (
+          {a.envRelocate && !isEnv && (
             <label className="checkrow">
               <input
                 type="checkbox"
@@ -1392,6 +1381,11 @@ function MigratePanel({
               <span>{t("withEnvLabel")}</span>
             </label>
           )}
+          {isEnv && plan?.envVar && (
+            <div className="note info" style={{ marginTop: 8 }}>
+              {t("autoEnvNote", { var: plan.envVar })}
+            </div>
+          )}
 
           <div className="actionrow">
             <button className="btn pri lg" disabled={!can} onClick={onRun}>
@@ -1400,8 +1394,6 @@ function MigratePanel({
                   <span className="spin" style={{ borderTopColor: "#fff", borderColor: "rgba(255,255,255,.4)" }} />
                   {t("runningStateBadge")}
                 </>
-              ) : isArg ? (
-                t("runLaunchArg")
               ) : (
                 t("startMigrate")
               )}
@@ -1417,8 +1409,10 @@ function MigratePanel({
                 : plan?.blockers.length
                   ? "先按上面的提示处理"
                   : isArg
-                    ? "会改快捷方式，原值自动备份可还原"
-                    : "点击后还会再确认一次"}
+                    ? t("runHintArg")
+                    : isEnv
+                      ? t("runHintEnv")
+                      : "点击后还会再确认一次"}
             </span>
           </div>
 
@@ -1433,7 +1427,7 @@ function MigratePanel({
                   : "准备中…"}
               </div>
               <div className="steps">
-                {STEP_ORDER.map((s) => {
+                {stepOrderFor(method).map((s) => {
                   const cls = doneSteps.has(s) ? "done" : nowStep === s ? "now" : "";
                   return (
                     <span key={s} className={`step ${cls}`}>
@@ -1451,10 +1445,24 @@ function MigratePanel({
               style={{ marginTop: 12 }}
             >
               {report.ok ? (
-                <>
-                  <b>迁移完成。</b>数据在 <span className="mono">{report.dest}</span>，原路径已成为联接。
-                  确认应用一切正常后，可以在「快照」里把它删掉回收空间。
-                </>
+                report.method === "env" ? (
+                  <>
+                    <b>迁移完成。</b>数据在 <span className="mono">{report.dest}</span>，环境变量{" "}
+                    <span className="mono">{report.envVar}</span> 已指向它（重启终端 / 应用后生效），
+                    原路径不再保留目录联接。确认应用一切正常后，可以在「快照」里把它删掉回收空间。
+                  </>
+                ) : report.method === "launch_arg" ? (
+                  <>
+                    <b>迁移完成。</b>数据在 <span className="mono">{report.dest}</span>，
+                    快捷方式已改为带启动参数（重启应用后生效），原路径不再保留联接。
+                    确认应用一切正常后，可以在「快照」里把它删掉回收空间。
+                  </>
+                ) : (
+                  <>
+                    <b>迁移完成。</b>数据在 <span className="mono">{report.dest}</span>，原路径已成为联接。
+                    确认应用一切正常后，可以在「快照」里把它删掉回收空间。
+                  </>
+                )
               ) : report.rolledBack ? (
                 <>
                   <b>迁移失败，已自动回滚</b> —— 原目录已改回原名，没有动你的数据。
@@ -1505,7 +1513,12 @@ function nameToStep(name: string): string {
       return "snapshotting";
     case "建联接":
       return "linking";
+    case "环境变量":
+      return "env";
+    case "启动参数":
+      return "launch-arg";
     case "验证联接":
+    case "验证":
       return "verifying-link";
     default:
       return "";

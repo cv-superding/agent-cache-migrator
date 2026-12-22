@@ -87,8 +87,31 @@ pub fn run_checks(defs: &[AgentDef]) -> Vec<Finding> {
                 Some("迁移前请退出该应用".to_string()),
             ));
         }
+        let relocated = crate::migrate::relocated_entries(&def.id);
         for src in def.paths.iter().filter_map(|t| crate::paths::expand(t)) {
-            match fsutil::classify(&src) {
+            let kind = fsutil::classify(&src);
+            if matches!(kind, fsutil::EntryKind::Missing) {
+                if let Some(e) = relocated.iter().find(|e| {
+                    crate::migrate::same_path(std::path::Path::new(&e.src), &src)
+                        && std::path::Path::new(&e.dest).is_dir()
+                }) {
+                    out.push(ok(
+                        &def.id,
+                        format!(
+                            "已通过{}重定位：{} → {}",
+                            if e.method == "env" {
+                                "环境变量"
+                            } else {
+                                "启动参数"
+                            },
+                            src.display(),
+                            e.dest
+                        ),
+                    ));
+                    continue;
+                }
+            }
+            match kind {
                 fsutil::EntryKind::Link {
                     broken: false,
                     target,
