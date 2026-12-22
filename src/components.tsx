@@ -1,40 +1,13 @@
 /**
- * 共享的小组件。刻意不引 UI 库 —— 这个应用的视觉很轻，
- * 手写 CSS + 这几个组件就够了，还能少一堆依赖。
+ * 共享的小组件。刻意不引 UI 库 —— 手写 CSS + 这几个组件就够了。
  */
 
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { DetectedAgent } from "./types";
 import { agentState, human } from "./types";
 import { t, useLang, LangSwitch, stateLabelL } from "./i18n";
 import { AgentIcon, AppMark } from "./icons";
-
-// ---------------------------------------------------------------- 卡片
-
-export function Card({
-  title,
-  sub,
-  right,
-  children,
-}: {
-  title: string;
-  sub?: string;
-  /** 标题右侧的附加内容（统计、按钮之类） */
-  right?: ReactNode;
-  children: ReactNode;
-}) {
-  return (
-    <section className="card">
-      <header className="cardhead">
-        <span className="cardbar" />
-        <h2>{title}</h2>
-        {sub && <span className="sub">{sub}</span>}
-        {right && <span className="cardright">{right}</span>}
-      </header>
-      <div className="inner">{children}</div>
-    </section>
-  );
-}
 
 // ---------------------------------------------------------------- 侧栏
 
@@ -53,137 +26,134 @@ export function Sidebar({
   onRescan: () => void;
   version?: string;
 }) {
-  // 侧栏分四组：Agent / 已卸载·只剩缓存 / 缓存目录（不是 Agent）/ 未安装。
-  // `category` 来自 agents.toml，别用名字或 kind 猜 —— npm 缓存就不是 Agent。
-  const present = agents.filter((a) => a.detected);
-  const cachesOn = present.filter((a) => a.category === "cache");
-  const orphans = present.filter(
-    (a) => a.category !== "cache" && a.installed === false,
-  );
-  const agentsOn = present.filter(
-    (a) => a.category !== "cache" && a.installed !== false,
-  );
-  const absent = agents.filter((a) => !a.detected);
-  const grouped = cachesOn.length > 0 || orphans.length > 0;
   useLang(); // 语言切换时重渲染
+  const [query, setQuery] = useState("");
+  const [showAbsent, setShowAbsent] = useState(false);
+  const navRef = useRef<HTMLDivElement>(null);
+  // 打开时始终从列表顶部开始（避免 WebView 恢复上次的滚动位置，把第一项切掉半截）
+  useEffect(() => {
+    if (navRef.current) navRef.current.scrollTop = 0;
+  }, []);
+
+  const q = query.trim().toLowerCase();
+  const match = (a: DetectedAgent) => !q || a.name.toLowerCase().includes(q) || a.id.toLowerCase().includes(q);
+
+  const present = useMemo(() => agents.filter((a) => a.detected), [agents]);
+  const agentsOn = present.filter((a) => a.category !== "cache" && a.installed !== false && match(a));
+  const orphans = present.filter((a) => a.category !== "cache" && a.installed === false && match(a));
+  const cachesOn = present.filter((a) => a.category === "cache" && match(a));
+  const absent = agents.filter((a) => !a.detected && match(a));
+  const presentShown = agentsOn.length + orphans.length + cachesOn.length;
+  const showAbsentList = q ? absent.length > 0 : showAbsent;
+
+  const sizeOf = (a: DetectedAgent) =>
+    a.total.bytes > 0 ? `${a.total.capped ? "≥" : ""}${human(a.total.bytes)}` : "";
+
+  const renderItem = (a: DetectedAgent, extra = "") => (
+    <button
+      key={a.id}
+      className={`item${selected === a.id ? " on" : ""}${extra}`}
+      onClick={() => onPick(a.id)}
+      title={a.paths.map((p) => p.resolved).join("\n") || a.name}
+    >
+      <AgentIcon id={a.id} name={a.name} size={22} />
+      <span className="nm">{a.name}</span>
+      <span className="sz">{sizeOf(a)}</span>
+      {a.detected && (
+        <span
+          className={`dot ${a.running.length > 0 ? "running" : agentState(a)}`}
+          title={
+            a.running.length > 0
+              ? t("runningTip", { list: a.running.join(", ") })
+              : stateLabelL(agentState(a))
+          }
+        />
+      )}
+    </button>
+  );
 
   return (
     <aside className="side">
       <div className="brand">
-        <AppMark size={34} />
+        <AppMark size={32} />
         <div className="brandtx">
           <b>AgentCache</b>
           <span>{t("brandSub")}</span>
         </div>
       </div>
 
-      <div className="nav">
+      <div className="search">
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <circle cx="7" cy="7" r="4.6" stroke="currentColor" strokeWidth="1.4" />
+          <path d="M10.4 10.4 13.5 13.5" stroke="currentColor" strokeWidth="1.4" />
+        </svg>
+        <input
+          type="text"
+          placeholder={t("searchAgent")}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      </div>
+
+      <div className="nav" ref={navRef}>
         <div className="navlabel">
-          <span>{t("detectedSummary", { n: present.length, total: agents.length })}</span>
-          {scanning && <span className="spin" style={{ marginRight: 0 }} />}
+          <span>
+            {q
+              ? `${presentShown + absent.length} 项匹配`
+              : t("detectedSummary", { n: present.length, total: agents.length })}
+          </span>
+          {scanning && <span className="spin" />}
         </div>
 
-        {present.length === 0 && !scanning && (
-          <div className="opt" style={{ padding: "8px 10px", color: "var(--muted)" }}>
-            {t("noneDetected")}
-          </div>
+        {presentShown === 0 && !scanning && !q && (
+          <div className="empty small">{t("noneDetected")}</div>
         )}
 
-        {/* 分组标签只在「确实混着别的类别」时出现，纯 Agent 列表不多余提示 */}
-        {grouped && (
-          <div className="navlabel sub">{t("groupAgents", { n: agentsOn.length })}</div>
-        )}
-        {agentsOn.map((a) => (
-          <button
-            key={a.id}
-            className={`item${selected === a.id ? " on" : ""}`}
-            onClick={() => onPick(a.id)}
-            title={a.paths.map((p) => p.resolved).join("\n")}
-          >
-            <AgentIcon id={a.id} name={a.name} size={22} />
-            <span className="nm">{a.name}</span>
-            <span className="sz">
-              {a.total.bytes > 0 ? `${a.total.capped ? "≥" : ""}${human(a.total.bytes)}` : ""}
-            </span>
-            <span
-              className={`dot ${a.running.length > 0 ? "running" : agentState(a)}`}
-              title={
-                a.running.length > 0
-                  ? t("runningTip", { list: a.running.join(", ") })
-                  : stateLabelL(agentState(a))
-              }
-            />
-          </button>
-        ))}
+        {agentsOn.map((a) => renderItem(a))}
 
-        {/* 应用已经卸载、只剩数据 —— 独立成组，别混在「Agent」里让人以为还装着 */}
         {orphans.length > 0 && (
           <>
-            <div className="navlabel sub">{t("groupOrphans", { n: orphans.length })}</div>
-            {orphans.map((a) => (
-              <button
-                key={a.id}
-                className={`item orph${selected === a.id ? " on" : ""}`}
-                onClick={() => onPick(a.id)}
-                title={a.paths.map((p) => p.resolved).join("\n")}
-              >
-                <AgentIcon id={a.id} name={a.name} size={22} />
-                <span className="nm">{a.name}</span>
-                <span className="sz">
-              {a.total.bytes > 0 ? `${a.total.capped ? "≥" : ""}${human(a.total.bytes)}` : ""}
-            </span>
-                <span className="dot orphan" title={stateLabelL(agentState(a))} />
-              </button>
-            ))}
+            <div className="navlabel">{t("groupOrphans", { n: orphans.length })}</div>
+            {orphans.map((a) => renderItem(a, " orph"))}
           </>
         )}
 
         {cachesOn.length > 0 && (
-          <div className="navlabel sub">{t("groupCaches", { n: cachesOn.length })}</div>
-        )}
-        {cachesOn.map((a) => (
-          <button
-            key={a.id}
-            className={`item${selected === a.id ? " on" : ""}`}
-            onClick={() => onPick(a.id)}
-            title={a.paths.map((p) => p.resolved).join("\n")}
-          >
-            <AgentIcon id={a.id} name={a.name} size={22} />
-            <span className="nm">{a.name}</span>
-            <span className="sz">
-              {a.total.bytes > 0 ? `${a.total.capped ? "≥" : ""}${human(a.total.bytes)}` : ""}
-            </span>
-            <span
-              className={`dot ${a.running.length > 0 ? "running" : agentState(a)}`}
-              title={
-                a.running.length > 0
-                  ? t("runningTip", { list: a.running.join(", ") })
-                  : stateLabelL(agentState(a))
-              }
-            />
-          </button>
-        ))}
-
-        {absent.length > 0 && (
           <>
-            <div className="navlabel">{t("notInstalled", { n: absent.length })}</div>
-            {absent.map((a) => (
-              <button
-                key={a.id}
-                className={`item off${selected === a.id ? " on" : ""}`}
-                onClick={() => onPick(a.id)}
-                title={a.paths.map((p) => p.resolved).join("\n")}
-              >
-                <AgentIcon id={a.id} name={a.name} size={22} />
-                <span className="nm">{a.name}</span>
-              </button>
-            ))}
+            <div className="navlabel">{t("groupCaches", { n: cachesOn.length })}</div>
+            {cachesOn.map((a) => renderItem(a))}
+          </>
+        )}
+
+        {!q && absent.length > 0 && (
+          <button
+            className={`navtoggle${showAbsent ? " open" : ""}`}
+            onClick={() => setShowAbsent((v) => !v)}
+          >
+            <span className="chev">▸</span>
+            {t("absentToggle", { n: absent.length })}
+          </button>
+        )}
+
+        {showAbsentList && absent.length > 0 && (
+          <>
+            {q && <div className="navlabel">{t("notInstalled", { n: absent.length })}</div>}
+            {absent.map((a) => renderItem(a, " off"))}
           </>
         )}
       </div>
 
       <div className="sidefoot">
-        <button className="btn sm" onClick={onRescan} disabled={scanning}>
+        <button className="btn sm ghost" onClick={onRescan} disabled={scanning} title={t("rescan")}>
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true">
+            <path
+              d="M13 8a5 5 0 1 1-1.46-3.54M13 2.5V5H10.5"
+              stroke="currentColor"
+              strokeWidth="1.4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
           {scanning ? t("scanning") : t("rescan")}
         </button>
         <LangSwitch />
@@ -238,7 +208,7 @@ export function Confirm({
               {extra.text}
             </button>
           )}
-          <button className={`btn pri${danger ? " danger" : ""}`} onClick={onOk}>
+          <button className={`btn pri${danger ? " dangerSolid" : ""}`} onClick={onOk}>
             {okText}
           </button>
         </div>
