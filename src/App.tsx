@@ -600,7 +600,7 @@ export default function App() {
                       : cur.custom
                         ? t("customHint")
                         : classHintL(cur.class)}{" "}
-                    · {cur.kind} ·{" "}
+                    · {kindLabel(cur.kind)} ·{" "}
                     {t("dirsDetected", { n: cur.paths.filter((p) => p.kind !== "missing").length })}
                   </p>
                 </div>
@@ -919,6 +919,14 @@ function pillOf(s: ReturnType<typeof agentState>): string {
   return s === "moved" ? "ok" : s === "orphan" ? "warn" : "gray";
 }
 
+/** 把注册表里的 kind 换成好读的短标签。 */
+function kindLabel(k: string): string {
+  if (k === "cli") return "CLI";
+  if (k === "electron") return "Electron";
+  if (k === "generic") return "通用";
+  return k;
+}
+
 function KV({ k, v }: { k: string; v: ReactNode }) {
   return (
     <div className="kv">
@@ -1001,11 +1009,12 @@ function OverviewPanel({
             </span>
             {strategies.detail && <span className="mono mdetail">{strategies.detail}</span>}
           </div>
-          <div className="mnote">
-            {strategies.note}
-            {strategies.alternatives.length > 0 &&
-              ` · 备选：${strategies.alternatives.join(" / ")}`}
-          </div>
+          <div className="mnote">{strategies.note}</div>
+          {strategies.alternatives.length > 0 && (
+            <div className="malt">
+              {t("methodAlt", { list: strategies.alternatives.join(" / ") })}
+            </div>
+          )}
           {strategies.kind === "launch_arg" && (
             <div className="mact">
               <button
@@ -1211,7 +1220,7 @@ function DriveBtn({ d, on, onPick }: { d: DriveInfo; on: boolean; onPick: () => 
     >
       <span className="dtop">
         <b>{d.letter}</b>
-        <span className="dmeta">{d.freeText}</span>
+        <span className="dmeta">{t("driveFreeText", { n: d.freeText })}</span>
         {(d.isDefaultTarget || d.isSystem) && (
           <span className={`dtag${d.isSystem ? " muted" : ""}`}>
             {d.isSystem ? "系统盘" : "推荐"}
