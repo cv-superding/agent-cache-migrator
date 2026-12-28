@@ -225,8 +225,7 @@ fn write_custom_file(path: &Path, file: &CustomFile) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败：{e}"))?;
     }
-    let text =
-        toml::to_string_pretty(file).map_err(|e| format!("写自定义目录配置失败：{e}"))?;
+    let text = toml::to_string_pretty(file).map_err(|e| format!("写自定义目录配置失败：{e}"))?;
     let tmp = path.with_extension("toml.tmp");
     std::fs::write(&tmp, text).map_err(|e| format!("写自定义目录配置失败：{e}"))?;
     std::fs::rename(&tmp, path).map_err(|e| {
@@ -300,7 +299,12 @@ fn custom_target_error(p: &Path) -> Option<String> {
     if let Some(l) = paths::local_dir() {
         protected.push(l);
     }
-    for var in ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"] {
+    for var in [
+        "SystemRoot",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramData",
+    ] {
         if let Some(v) = std::env::var(var).ok().filter(|s| !s.trim().is_empty()) {
             protected.push(PathBuf::from(v));
         }
@@ -362,7 +366,11 @@ pub fn add_custom_dir(input: &Path, name: Option<&str>) -> Result<AgentDef, Stri
 }
 
 /// [`add_custom_dir`] 的实现，注册表文件路径可注入（测试用临时文件，不碰真实配置）。
-fn add_custom_dir_to(input: &Path, name: Option<&str>, registry: &Path) -> Result<AgentDef, String> {
+fn add_custom_dir_to(
+    input: &Path,
+    name: Option<&str>,
+    registry: &Path,
+) -> Result<AgentDef, String> {
     let clean = clean_custom_path(input)?;
     let meta = std::fs::symlink_metadata(&clean)
         .map_err(|_| format!("找不到这个文件夹：{}", clean.display()))?;
@@ -370,9 +378,7 @@ fn add_custom_dir_to(input: &Path, name: Option<&str>, registry: &Path) -> Resul
         return Err(format!("{} 不是文件夹", clean.display()));
     }
     if fsutil::is_link(&clean) {
-        return Err(
-            "这个路径已经是目录联接 / 符号链接 —— 它可能已经迁移过了，不需要再添加".into(),
-        );
+        return Err("这个路径已经是目录联接 / 符号链接 —— 它可能已经迁移过了，不需要再添加".into());
     }
     if let Some(msg) = custom_target_error(&clean) {
         return Err(msg);
@@ -382,7 +388,9 @@ fn add_custom_dir_to(input: &Path, name: Option<&str>, registry: &Path) -> Resul
     let key = crate::migrate::norm_for_compare(&clean);
     for def in &existing {
         for tpl in &def.paths {
-            let Some(p) = paths::expand(tpl) else { continue };
+            let Some(p) = paths::expand(tpl) else {
+                continue;
+            };
             let kp = crate::migrate::norm_for_compare(&p);
             if kp == key {
                 return Err(format!("这个目录已经由「{}」管理，不需要再添加", def.name));
@@ -528,7 +536,11 @@ pub fn detect_with_install(
         let m = if opts.measure
             && (relocated || !matches!(kind, EntryKind::Missing | EntryKind::File))
         {
-            fsutil::measure(measure_at, opts.cap_files, Duration::from_secs(opts.cap_secs))
+            fsutil::measure(
+                measure_at,
+                opts.cap_files,
+                Duration::from_secs(opts.cap_secs),
+            )
         } else {
             Measure::default()
         };
@@ -910,10 +922,15 @@ paths = ["~/.brand-new"]
         assert_eq!(slug_from_name("My Agent 数据"), "custom-my-agent");
         assert_eq!(slug_from_name("数据目录"), "custom");
         assert_eq!(slug_from_name("---"), "custom");
-        assert_eq!(slug_from_name(&"a".repeat(40)), format!("custom-{}", "a".repeat(20)));
+        assert_eq!(
+            slug_from_name(&"a".repeat(40)),
+            format!("custom-{}", "a".repeat(20))
+        );
         // id 必须能通过注册表校验（小写字母/数字/连字符）
         let id = slug_from_name("Weird__Name!!42");
-        assert!(id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
+        assert!(id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
         let taken = vec!["custom-demo".to_string(), "custom-demo-2".to_string()];
         assert_eq!(next_custom_id("custom-demo", &taken), "custom-demo-3");
         assert_eq!(next_custom_id("custom-other", &taken), "custom-other");
@@ -975,7 +992,11 @@ paths = ["~/.brand-new"]
         assert_eq!(last.id, "custom-myagent");
         assert_eq!(last.name, "我的 Agent");
         assert!(last.env_relocate.is_none() && last.launch_args.is_empty());
-        assert_eq!(crate::strategy::recommend(last).kind, "junction", "自定义目录默认走目录联接");
+        assert_eq!(
+            crate::strategy::recommend(last).kind,
+            "junction",
+            "自定义目录默认走目录联接"
+        );
         let def = entry_to_def(&file.agents[0]);
         assert_eq!(def.note.as_deref(), Some(CUSTOM_NOTE));
 

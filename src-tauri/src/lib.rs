@@ -307,8 +307,7 @@ async fn apply_launch_args(agent_id: String, dest_root: String) -> Result<Value,
             .iter()
             .find(|d| d.id == agent_id)
             .ok_or_else(|| format!("注册表里没有 id = {agent_id}"))?;
-        let rep =
-            acm_core::shortcuts::apply_launch_args(def, std::path::Path::new(&dest_root))?;
+        let rep = acm_core::shortcuts::apply_launch_args(def, std::path::Path::new(&dest_root))?;
         serde_json::to_value(rep).map_err(|e| e.to_string())
     })
     .await
@@ -355,7 +354,9 @@ async fn measure_agent(agent_id: String) -> Result<Value, String> {
         let mut total = acm_core::fsutil::Measure::default();
         let mut paths = Vec::new();
         for tpl in &def.paths {
-            let Some(p) = paths::expand(tpl) else { continue };
+            let Some(p) = paths::expand(tpl) else {
+                continue;
+            };
             if !p.exists() {
                 continue;
             }
@@ -493,7 +494,9 @@ fn resolve(agent_id: &str) -> Result<(acm_core::AgentDef, PathBuf), String> {
 
     let mut migrated: Option<PathBuf> = None;
     for tpl in &def.paths {
-        let Some(p) = paths::expand(tpl) else { continue };
+        let Some(p) = paths::expand(tpl) else {
+            continue;
+        };
         if acm_core::fsutil::is_link(&p) {
             migrated.get_or_insert(p);
             continue;
@@ -507,7 +510,10 @@ fn resolve(agent_id: &str) -> Result<(acm_core::AgentDef, PathBuf), String> {
     }
     // env / 启动参数迁移后原路径被改名成快照、不存在也不是联接 ——
     // 回滚仍需拿到原路径（否则界面会报「数据目录都不存在」，回滚按钮失效）
-    if let Some(e) = acm_core::migrate::relocated_entries(&def.id).into_iter().next() {
+    if let Some(e) = acm_core::migrate::relocated_entries(&def.id)
+        .into_iter()
+        .next()
+    {
         return Ok((def, PathBuf::from(e.src)));
     }
     Err(format!("{} 的数据目录都不存在", def.name))

@@ -230,7 +230,12 @@ pub fn dest_dir_name(def: &AgentDef, src: &Path) -> String {
         .map(|n| safe_segment(&n.to_string_lossy()))
         .unwrap_or_default();
     match src.parent().and_then(|p| p.file_name()) {
-        Some(parent) => format!("{}-{}-{}", def.id, safe_segment(&parent.to_string_lossy()), name),
+        Some(parent) => format!(
+            "{}-{}-{}",
+            def.id,
+            safe_segment(&parent.to_string_lossy()),
+            name
+        ),
         None => format!("{}-{}", def.id, name),
     }
 }
@@ -845,9 +850,7 @@ pub fn record_relocated(
 
 /// 撤销某条登记（回滚时调用）。返回被撤销的条目（若有）。
 pub fn remove_relocated(agent_id: &str, src: &Path) -> Option<RelocatedEntry> {
-    if relocated_path().is_none() {
-        return None;
-    }
+    relocated_path()?;
     let mut all = load_relocated();
     let pos = all
         .iter()
@@ -1243,8 +1246,8 @@ fn run_inner(plan: &Plan, cb: &mut dyn FnMut(Progress), opts: RunOptions) -> Mig
 
 /// 直接读目标目录，确认非联接方式（env / 启动参数）的落点真的可读。
 fn verify_readable_dir(dest: &Path) -> Result<u64, String> {
-    let rd = std::fs::read_dir(dest)
-        .map_err(|e| format!("目标目录 {} 读不了：{e}", dest.display()))?;
+    let rd =
+        std::fs::read_dir(dest).map_err(|e| format!("目标目录 {} 读不了：{e}", dest.display()))?;
     Ok(rd.flatten().count() as u64)
 }
 
@@ -1312,8 +1315,7 @@ pub fn rollback(def: &AgentDef, src: &Path) -> Result<String, String> {
                         if norm(&cur).eq_ignore_ascii_case(&norm(&e.dest)) {
                             match crate::envvar::remove(var) {
                                 Ok(()) => {
-                                    let detail =
-                                        format!("回滚时自动撤销（原指向 {cur}）");
+                                    let detail = format!("回滚时自动撤销（原指向 {cur}）");
                                     append_env_history(&def.id, var, "unset", &detail);
                                     msgs.push(format!("已撤销环境变量 {var}（原指向 {cur}）"));
                                 }
@@ -1643,7 +1645,10 @@ pub fn repair(def: &AgentDef, src: &Path, dest_root: &Path) -> Result<RepairRepo
             target,
         } => {
             // 🔴 必须精确指向 dest：指向 dest 的子路径也算「不在预期位置」
-            let points_right = target.as_ref().map(|t| same_path(t, &dest)).unwrap_or(false);
+            let points_right = target
+                .as_ref()
+                .map(|t| same_path(t, &dest))
+                .unwrap_or(false);
             if points_right {
                 Ok(mk(
                     "noop",
@@ -1904,7 +1909,9 @@ fn strip_reparse_points(root: &Path) -> Result<(), String> {
                     Ok(()) => Ok(()),
                     Err(_) => std::fs::remove_file(&p),
                 };
-                r.map_err(|e| format!("摘除 {} 里的联接 {} 失败：{e}", dir.display(), p.display()))?;
+                r.map_err(|e| {
+                    format!("摘除 {} 里的联接 {} 失败：{e}", dir.display(), p.display())
+                })?;
                 removed += 1;
                 continue;
             }
@@ -1919,7 +1926,6 @@ fn strip_reparse_points(root: &Path) -> Result<(), String> {
     }
     Ok(())
 }
-
 
 /// 把持有者按进程名去重，得到「要退出的应用」清单。
 fn dedup_labels(holders: &[crate::locks::Holder]) -> Vec<String> {
@@ -2074,7 +2080,7 @@ mod imp {
                         let line = String::from_utf8_lossy(&buf).trim().to_string();
                         // 🔴 robocopy 的报错行（`… ERROR 5 (0x00000005) Copying File …`）
                         // **不是**「复制了一个文件」：算进进度会让百分比虚高，
-                         // 还会把真正的错误行挤出「最近 3 行」缓冲。
+                        // 还会把真正的错误行挤出「最近 3 行」缓冲。
                         if is_robo_error_line(&line) {
                             if last.len() == 3 {
                                 last.pop_front();
@@ -2222,8 +2228,8 @@ mod imp {
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_WRITE, INVALID_HANDLE_VALUE};
         use windows_sys::Win32::Storage::FileSystem::{
-            CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
-            FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+            CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
         };
         use windows_sys::Win32::System::IO::DeviceIoControl;
 
@@ -2376,7 +2382,9 @@ mod imp {
             for entry in rd.flatten() {
                 let p = entry.path();
                 if fsutil::is_link(&p) {
-                    let Ok(rel) = p.strip_prefix(src) else { continue };
+                    let Ok(rel) = p.strip_prefix(src) else {
+                        continue;
+                    };
                     let to = dst.join(rel);
                     match fsutil::link_target(&p) {
                         Some(t) if t.is_dir() => {
@@ -2395,10 +2403,8 @@ mod imp {
                             "{} 指向的不是目录，未重建（文件链接很少见，请手工确认）",
                             rel.display()
                         )),
-                        None => problems.push(format!(
-                            "{} 是断链，未重建（目标已不存在）",
-                            rel.display()
-                        )),
+                        None => problems
+                            .push(format!("{} 是断链，未重建（目标已不存在）", rel.display())),
                     }
                     continue; // 绝不跟进去
                 }
@@ -2481,7 +2487,11 @@ mod imp {
             std::fs::copy(src.join("a.bin"), dst.join("a.bin")).unwrap();
             std::fs::write(src.join("sub/b.bin"), vec![1u8; 64]).unwrap();
             std::fs::copy(src.join("sub/b.bin"), dst.join("sub/b.bin")).unwrap();
-            assert_eq!(pending_count(&src, &dst, &[]).unwrap(), 0, "完整复制应当 0 差异");
+            assert_eq!(
+                pending_count(&src, &dst, &[]).unwrap(),
+                0,
+                "完整复制应当 0 差异"
+            );
 
             // 目标缺一个 / 大小不对 → 都要算「还没搬」
             std::fs::remove_file(dst.join("a.bin")).unwrap();
@@ -2696,8 +2706,14 @@ mod imp {
 
             super::super::strip_reparse_points(&tree).unwrap();
             assert!(!tree.join("深/link").exists(), "嵌套联接应被摘掉");
-            assert!(!tree.join("top").exists(), "顶层联接应被摘掉（删树本来也会删）");
-            assert!(outside.join("shared.txt").exists(), "联接目标的数据必须原样");
+            assert!(
+                !tree.join("top").exists(),
+                "顶层联接应被摘掉（删树本来也会删）"
+            );
+            assert!(
+                outside.join("shared.txt").exists(),
+                "联接目标的数据必须原样"
+            );
             assert!(tree.join("深/一层/own.txt").exists(), "真实文件不该被误删");
 
             let _ = std::fs::remove_dir_all(&base);
@@ -3304,17 +3320,32 @@ mod tests {
     /// 删除闸门：空路径、盘符根、相对路径一律拒绝 —— 只有「具名子项」才放行。
     #[test]
     fn deletable_root_guard_rejects_dangerous_paths() {
-        assert!(ensure_deletable_root(Path::new("")).is_err(), "空路径必须拒绝");
-        assert!(ensure_deletable_root(Path::new(r"..\x")).is_err(), "相对路径必须拒绝");
+        assert!(
+            ensure_deletable_root(Path::new("")).is_err(),
+            "空路径必须拒绝"
+        );
+        assert!(
+            ensure_deletable_root(Path::new(r"..\x")).is_err(),
+            "相对路径必须拒绝"
+        );
         #[cfg(windows)]
         {
-            assert!(ensure_deletable_root(Path::new(r"C:\")).is_err(), "盘符根必须拒绝");
-            assert!(ensure_deletable_root(Path::new(r"C:")).is_err(), "光杆盘符必须拒绝");
+            assert!(
+                ensure_deletable_root(Path::new(r"C:\")).is_err(),
+                "盘符根必须拒绝"
+            );
+            assert!(
+                ensure_deletable_root(Path::new(r"C:")).is_err(),
+                "光杆盘符必须拒绝"
+            );
             assert!(ensure_deletable_root(Path::new(r"C:\Users\x\.codex.moved-1")).is_ok());
         }
         #[cfg(unix)]
         {
-            assert!(ensure_deletable_root(Path::new("/")).is_err(), "根目录必须拒绝");
+            assert!(
+                ensure_deletable_root(Path::new("/")).is_err(),
+                "根目录必须拒绝"
+            );
             assert!(ensure_deletable_root(Path::new("/home/u/.codex.moved-1")).is_ok());
         }
     }
@@ -3710,7 +3741,10 @@ env = "AC_TEST_ROLLBACK_VAR"
 
         assert_eq!(dest_dir_name(&def, &local), "doubao", "主目录还是短名字");
         let second = dest_dir_name(&def, &roaming);
-        assert_ne!(second, "doubao", "第二个目录必须换个名字，不能覆盖主目录的落点");
+        assert_ne!(
+            second, "doubao",
+            "第二个目录必须换个名字，不能覆盖主目录的落点"
+        );
         assert!(second.starts_with("doubao-"), "实际是 {second}");
         assert!(second.contains("Doubao"), "应当能认出是哪个目录：{second}");
 

@@ -161,7 +161,10 @@ fn cmd_add(args: &[String]) -> Result<(), String> {
         if let Some(p) = agents::custom_registry_path() {
             println!("  注册表：{}", p.display());
         }
-        println!("  默认走目录联接迁移；下一步：acm plan {} --dest <目标根>", def.id);
+        println!(
+            "  默认走目录联接迁移；下一步：acm plan {} --dest <目标根>",
+            def.id
+        );
     }
     Ok(())
 }
@@ -459,10 +462,7 @@ fn resolve_target(args: &[String], usage: &str) -> Result<(acm_core::AgentDef, P
         return Ok((def.clone(), p.clone()));
     }
     // ② 链接（含断链）—— `symlink_metadata` 读得到就说明这东西存在
-    if let Some(p) = candidates
-        .iter()
-        .find(|p| p.symlink_metadata().is_ok())
-    {
+    if let Some(p) = candidates.iter().find(|p| p.symlink_metadata().is_ok()) {
         return Ok((def.clone(), p.clone()));
     }
     // ③ 整个目录都没了，但父目录还在（可以据此重建链接）
@@ -831,7 +831,11 @@ fn cmd_purge(args: &[String]) -> Result<(), String> {
     println!("将要移入回收站的目录：");
     let mut total = 0u64;
     for it in &items {
-        let tag = if it.action == "skip" { "（跳过）" } else { "" };
+        let tag = if it.action == "skip" {
+            "（跳过）"
+        } else {
+            ""
+        };
         println!(
             "  {:<10} {:>12} {:>8} 文件  {}{}",
             it.label,

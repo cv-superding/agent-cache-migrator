@@ -90,14 +90,12 @@ mod tests {
 
     #[test]
     fn env_wins_over_launch_arg() {
-        let d = def(
-            r#"
+        let d = def(r#"
 id = "claude"
 name = "Claude Code"
 [env_relocate]
 env = "CLAUDE_CONFIG_DIR"
-"#,
-        );
+"#);
         let r = recommend(&d);
         assert_eq!(r.kind, "env");
         assert_eq!(r.detail.as_deref(), Some("CLAUDE_CONFIG_DIR"));
@@ -106,14 +104,12 @@ env = "CLAUDE_CONFIG_DIR"
 
     #[test]
     fn launch_arg_when_no_env() {
-        let d = def(
-            r#"
+        let d = def(r#"
 id = "trae"
 name = "Trae CN"
 launch_args = ["--user-data-dir={dest}"]
 shortcut_exes = ["Trae.exe"]
-"#,
-        );
+"#);
         let r = recommend(&d);
         assert_eq!(r.kind, "launch_arg");
         assert!(r.detail.unwrap().contains("<目标目录>"));
@@ -122,12 +118,10 @@ shortcut_exes = ["Trae.exe"]
 
     #[test]
     fn junction_is_the_fallback() {
-        let d = def(
-            r#"
+        let d = def(r#"
 id = "unknown-agent"
 name = "Unknown"
-"#,
-        );
+"#);
         let r = recommend(&d);
         assert_eq!(r.kind, "junction");
         assert_eq!(r.label, "目录联接");
@@ -136,13 +130,11 @@ name = "Unknown"
 
     #[test]
     fn cache_dir_still_junction_but_explains() {
-        let d = def(
-            r#"
+        let d = def(r#"
 id = "npm-cache"
 name = "npm 缓存"
 category = "cache"
-"#,
-        );
+"#);
         let r = recommend(&d);
         assert_eq!(r.kind, "junction");
         assert!(r.note.contains("纯缓存"));

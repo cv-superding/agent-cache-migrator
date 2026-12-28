@@ -2,7 +2,13 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [SemVer](https://semver.org/lang/zh-CN/)。
 
-## [未发布]
+## [0.11.0] - 2026-12-28
+
+### 修复（2026-12-28 · 通过 CI 硬门槛：rustfmt / clippy）
+
+- **格式收口**：全仓库执行 `cargo fmt --all`。此前 `main` 上的 `cargo fmt --all --check` 并不通过，CI 的「版本/格式自检」这一步一直是红的；现在清零。
+- **clippy 告警清零**：修掉 2 处 `-D warnings` 下的新告警 —— `migrate::remove_relocated` 的 `question_mark`（用 `relocated_path()?` 提前返回）与 `shortcuts::apply_launch_args_to` 的 `manual_contains`（改用 `exes.contains(&name)`）。
+- 校验：`cargo fmt --all --check` 通过、`cargo clippy -p acm-core -p acm-cli --all-targets -- -D warnings` 通过、`cargo test -p acm-core -p acm-cli --all-targets` 80 passed / 1 ignored、`npx tsc --noEmit` / `npm run build` / `VITE_DEMO_MODE=1 vite build` 均通过。
 
 ### 修复（2026-12-22 · 迁移按最优方式自动执行：启动参数 / 环境变量不再只改配置不搬数据）
 

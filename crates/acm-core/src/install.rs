@@ -198,7 +198,10 @@ mod tests {
 
     #[test]
     fn name_matching_is_precise() {
-        assert!(matches_display_name("DeepSeek Harness 0.2.1-rc.1", "DeepSeek Harness"));
+        assert!(matches_display_name(
+            "DeepSeek Harness 0.2.1-rc.1",
+            "DeepSeek Harness"
+        ));
         assert!(matches_display_name("ZCode 3.18.2", "ZCode"));
         assert!(matches_display_name("uTools", "uTools"));
         // 关键反例：Trae 国际版不该被 Trae CN 的卸载项「救活」
@@ -206,7 +209,10 @@ mod tests {
         assert!(matches_display_name("TRAE CN (User)", "Trae CN (User)"));
         // 只认「空格 + 数字」，别的后缀都不算
         assert!(!matches_display_name("WorkBuddy AI 5.6.2", "WorkBuddy"));
-        assert!(matches_display_name("Ollama version 0.33.2", "Ollama version"));
+        assert!(matches_display_name(
+            "Ollama version 0.33.2",
+            "Ollama version"
+        ));
     }
 
     /// 没配 install 的 Agent 一定返回 None —— 不能因为「没线索」就判成已卸载

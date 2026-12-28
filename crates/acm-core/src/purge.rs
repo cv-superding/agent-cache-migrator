@@ -91,10 +91,7 @@ pub fn run(def: &AgentDef) -> Result<PurgeReport, String> {
     }
 
     if items.is_empty() {
-        return Err(format!(
-            "{} 没有可清理的目录（可能已经清过了）",
-            def.name
-        ));
+        return Err(format!("{} 没有可清理的目录（可能已经清过了）", def.name));
     }
 
     let freed: u64 = items
@@ -197,11 +194,7 @@ fn item_for(p: &Path, label: &str) -> PurgeItem {
             }
         }
         EntryKind::Dir => {
-            let m = fsutil::measure(
-                p,
-                MEASURE_CAP_FILES,
-                Duration::from_secs(MEASURE_CAP_SECS),
-            );
+            let m = fsutil::measure(p, MEASURE_CAP_FILES, Duration::from_secs(MEASURE_CAP_SECS));
             PurgeItem {
                 path: shown,
                 label: label.into(),

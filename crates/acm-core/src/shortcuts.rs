@@ -67,7 +67,9 @@ fn collect_lnks(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
     if depth > 3 {
         return;
     }
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     for e in rd.flatten() {
         let p = e.path();
         if p.is_dir() {
@@ -240,7 +242,7 @@ pub fn apply_launch_args_to(
             continue;
         };
         let name = name.to_string_lossy().to_ascii_lowercase();
-        if !exes.iter().any(|e| name == *e) {
+        if !exes.contains(&name) {
             continue;
         }
         if a.contains("--user-data-dir") {
@@ -267,13 +269,12 @@ pub fn apply_launch_args_to(
     std::fs::create_dir_all(&backup).map_err(|e| format!("建备份目录失败：{e}"))?;
     let mut changed = Vec::new();
     for (p, before) in &targets {
-        let name = p.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+        let name = p
+            .file_name()
+            .map(|x| x.to_string_lossy().to_string())
+            .unwrap_or_default();
         // 同名 .lnk 可能出现在多个目录（桌面 + 开始菜单），用序号区分
-        let safe = format!(
-            "{}-{}",
-            changed.len(),
-            name.replace(['\\', '/', ':'], "_")
-        );
+        let safe = format!("{}-{}", changed.len(), name.replace(['\\', '/', ':'], "_"));
         let _ = std::fs::copy(p, backup.join(&safe));
         changed.push(ChangedLink {
             path: p.to_string_lossy().to_string(),
@@ -409,10 +410,16 @@ pub fn backups(agent_id: &str) -> Vec<String> {
     let Some(root) = crate::paths::expand("%APPDATA%/AgentCache/lnk-backup") else {
         return Vec::new();
     };
-    let Ok(rd) = std::fs::read_dir(root) else { return Vec::new() };
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
     let mut out: Vec<String> = rd
         .flatten()
-        .filter(|e| e.file_name().to_string_lossy().starts_with(&format!("{agent_id}-")))
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{agent_id}-"))
+        })
         .map(|e| e.path().to_string_lossy().to_string())
         .collect();
     out.sort();
