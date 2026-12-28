@@ -260,6 +260,8 @@ fn custom_target_error(p: &Path) -> Option<String> {
     if p.file_name().is_none() {
         return Some("不能添加盘符根目录 / 系统根目录 —— 请选一个具体的数据文件夹".into());
     }
+    // 只在 Windows 上判 UNC（`\\server\share`）；不带 cfg 会在 mac/Linux 上变成未使用变量（CI `-D warnings`）。
+    #[cfg(windows)]
     let raw = p.to_string_lossy().replace('/', "\\");
     #[cfg(windows)]
     if raw.starts_with("\\\\") {

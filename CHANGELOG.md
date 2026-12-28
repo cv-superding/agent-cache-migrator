@@ -10,6 +10,13 @@
 - **clippy 告警清零**：修掉 2 处 `-D warnings` 下的新告警 —— `migrate::remove_relocated` 的 `question_mark`（用 `relocated_path()?` 提前返回）与 `shortcuts::apply_launch_args_to` 的 `manual_contains`（改用 `exes.contains(&name)`）。
 - 校验：`cargo fmt --all --check` 通过、`cargo clippy -p acm-core -p acm-cli --all-targets -- -D warnings` 通过、`cargo test -p acm-core -p acm-cli --all-targets` 80 passed / 1 ignored、`npx tsc --noEmit` / `npm run build` / `VITE_DEMO_MODE=1 vite build` 均通过。
 
+### 修复（2026-12-28 · 跨平台告警：mac / Linux 上「只被 Windows 用到」的东西不再报未使用）
+
+- **`agents::custom_target_error`**：UNC 判定的 `raw` 变量加 `#[cfg(windows)]`（此前在 mac / Linux 上是未使用变量，`-D warnings` 直接失败）。
+- **`install.rs`**：`HashSet` 导入加 `#[cfg(windows)]`（只被 Windows 版 `uninstall_names` 去重时用到，mac / Linux 上是未使用导入）。
+- **子进程统一入口**：`purge.rs` / `migrate.rs` 两处测试里直接用 `std::process::Command::new("cmd")` 建联接，改走 `acm_core::syscmd::command` —— 这既是 CI「子进程入口检查」的硬约束（防 Windows GUI 弹黑框），也让检查重新变绿。
+- 新增本地交叉校验：`cargo check / clippy --target x86_64-unknown-linux-gnu --all-targets`（`-D warnings`）通过，不再靠「等 CI 红了」才发现 mac / Linux 专属问题。
+
 ### 修复（2026-12-22 · 迁移按最优方式自动执行：启动参数 / 环境变量不再只改配置不搬数据）
 
 - **启动参数方式不再「只改快捷方式」**：以前 Cursor / Trae CN / CodeBuddy / Cherry 等声明了 `launch_args` 的应用，点「改用启动参数」只会把快捷方式加上 `--user-data-dir=<目标>`，**旧数据原封不动留在 C 盘**，应用打开像新装一样 —— 这就是「迁移有 bug / 不适配」的根因。现在「开始迁移」统一走完整迁移：复制 → 校验 → 快照 → 把快捷方式改为带参数启动（原参数已备份）→ 验证目标目录可读；找不到匹配的快捷方式、或部分快捷方式写入失败时，自动还原快捷方式并**退回目录联接兜底**，保证一定能用。`acm migrate` 也不再拦截这类应用（不再要求先 `acm arg` 再 `--force`）。

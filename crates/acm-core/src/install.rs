@@ -13,6 +13,8 @@
 //! - 或「hint + 空格 + 数字开头」的前缀（`DeepSeek Harness` 能匹配
 //!   `DeepSeek Harness 0.2.1-rc.1`，但 `Trae` 不会匹配 `TRAE CN (User)`）。
 
+// 只在 Windows 版 `uninstall_names` 里去重时用得到；不带 cfg 会在 mac/Linux 上变成未使用导入（CI `-D warnings`）。
+#[cfg(windows)]
 use std::collections::HashSet;
 
 /// 卸载清单快照（一次扫描，所有 Agent 共用）。

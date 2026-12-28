@@ -301,7 +301,7 @@ mod tests {
         let link = tmp.join("link");
         std::fs::create_dir_all(&target).unwrap();
         // 用 cmd 的 mklink /J 建目录联接（不需要管理员权限）
-        let st = std::process::Command::new("cmd")
+        let st = crate::syscmd::command("cmd")
             .args([
                 "/C",
                 "mklink",

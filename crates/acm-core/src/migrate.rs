@@ -2526,7 +2526,7 @@ mod imp {
             std::fs::write(outside.join("keep.txt"), b"x").unwrap();
 
             let link = src.join("sub").join("rt");
-            let st = std::process::Command::new("cmd")
+            let st = crate::syscmd::command("cmd")
                 .args([
                     "/C",
                     "mklink",
